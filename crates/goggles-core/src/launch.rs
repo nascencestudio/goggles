@@ -31,6 +31,13 @@ pub const DIABLO_GOG_ID: u64 = 1412601690;
 const ENGINE_TASK_BASE: usize = 1 << 20;
 const DEVILUTIONX_DIABLO: usize = ENGINE_TASK_BASE;
 const DEVILUTIONX_HELLFIRE: usize = ENGINE_TASK_BASE + 1;
+/// GOG's DOS games on Linux: DOSBox Staging (what Play starts), or GOG's
+/// own `start.sh` with the DOSBox it bundles.
+pub const DOSBOX_STAGING: usize = ENGINE_TASK_BASE + 2;
+pub const DOSBOX_ORIGINAL: usize = ENGINE_TASK_BASE + 3;
+/// Windows-installed GOG DOS games: manifest task `i` in DOSBox Staging.
+const DOSBOX_WIN_BASE: usize = ENGINE_TASK_BASE + 1000;
+const DOSBOX_WIN_MAX: usize = 1000;
 const _: () = assert!(
     ENGINE_TASK_BASE > 10_000,
     "must stay out of manifest index range"
@@ -119,7 +126,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
         .find(|p| is_executable(p))
 }
 
-fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -183,6 +190,8 @@ pub struct PlayTaskInfo {
     pub name: String,
     /// What Play starts (see [`default_task`]).
     pub is_default: bool,
+    /// Runs in DOSBox Staging (the DOS game options apply).
+    pub dosbox: bool,
 }
 
 /// The task Play starts: GOG's primary one, unless that is only a launcher
@@ -215,6 +224,62 @@ pub fn native_linux_spec(dir: &Path) -> Result<LaunchSpec> {
     })
 }
 
+/// Launch options of a native Linux game: none, unless it's a GOG DOSBox
+/// game and DOSBox Staging is available.
+pub fn linux_tasks(dir: &Path) -> Vec<PlayTaskInfo> {
+    if crate::dosbox::staging().is_none() || crate::dosbox::detect(dir).is_none() {
+        return Vec::new();
+    }
+    vec![
+        PlayTaskInfo {
+            index: DOSBOX_STAGING,
+            name: "DOSBox Staging".into(),
+            is_default: true,
+            dosbox: true,
+        },
+        PlayTaskInfo {
+            index: DOSBOX_ORIGINAL,
+            name: "GOG's DOSBox (original)".into(),
+            is_default: false,
+            dosbox: false,
+        },
+    ]
+}
+
+/// A native Linux game: DOSBox Staging for GOG's DOS games (unless the
+/// original was picked), else GOG's `start.sh`. `settings_file` is where
+/// Goggles' DOSBox settings go; it's written here.
+pub fn linux_spec(
+    dir: &Path,
+    task: Option<usize>,
+    options: crate::GameOptions,
+    settings_file: &Path,
+) -> Result<LaunchSpec> {
+    let staging = match task {
+        Some(DOSBOX_ORIGINAL) => None,
+        _ => crate::dosbox::staging().zip(crate::dosbox::detect(dir)),
+    };
+    let Some((program, game)) = staging else {
+        if task == Some(DOSBOX_STAGING) {
+            return Err(Error::Launch(
+                "DOSBox Staging or the game's DOSBox settings aren't available".into(),
+            ));
+        }
+        return native_linux_spec(dir);
+    };
+    let text = crate::dosbox::settings(&game, options.dos_picture, options.dos_cpu);
+    crate::fsutil::write_atomic(settings_file, text.as_bytes())?;
+    let args = crate::dosbox::args(&game, settings_file)
+        .ok_or_else(|| Error::Launch("the game folder's path isn't valid UTF-8".into()))?;
+    Ok(LaunchSpec {
+        program: program.to_path_buf(),
+        args,
+        cwd: game.cwd,
+        windows: false,
+        engine: true,
+    })
+}
+
 fn read_manifest(dir: &Path, id: u64) -> Result<GogGameInfo> {
     let preferred = dir.join(format!("goggame-{id}.info"));
     let info_path = if preferred.is_file() {
@@ -238,7 +303,8 @@ fn read_manifest(dir: &Path, id: u64) -> Result<GogGameInfo> {
 }
 
 /// The launchable play tasks of a Windows game, primary first. Native-engine
-/// tasks (DevilutionX) come first and are what Play starts.
+/// tasks (DevilutionX) come first and are what Play starts; GOG DOSBox tasks
+/// get a DOSBox Staging variant that replaces them as the default.
 pub fn windows_tasks(dir: &Path, id: u64) -> Result<Vec<PlayTaskInfo>> {
     let info = read_manifest(dir, id)?;
     let engines = engine_tasks(dir, id);
@@ -253,34 +319,145 @@ pub fn windows_tasks(dir: &Path, id: u64) -> Result<Vec<PlayTaskInfo>> {
             index: *index,
             name: (*name).to_owned(),
             is_default: i == 0,
+            dosbox: false,
         });
-    let mut tasks: Vec<PlayTaskInfo> = info
+    let staging = crate::dosbox::staging().is_some();
+    let mut tasks: Vec<PlayTaskInfo> = Vec::new();
+    for (index, t) in info
         .play_tasks
         .iter()
         .enumerate()
         .filter(|(_, t)| t.launchable())
-        .map(|(index, t)| PlayTaskInfo {
+    {
+        let name: String = t
+            .name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| t.path().rsplit(['\\', '/']).next().unwrap_or("").to_owned())
+            .chars()
+            .take(80)
+            .collect();
+        let is_default = Some(index) == default;
+        let dos = staging
+            && resolve_task(dir, t)
+                .ok()
+                .and_then(|r| dosbox_game(dir, &r))
+                .is_some();
+        if dos && index < DOSBOX_WIN_MAX {
+            tasks.push(PlayTaskInfo {
+                index: DOSBOX_WIN_BASE + index,
+                name: format!("{name} (DOSBox Staging)"),
+                is_default,
+                dosbox: true,
+            });
+        }
+        tasks.push(PlayTaskInfo {
             index,
-            name: t
-                .name
-                .clone()
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| t.path().rsplit(['\\', '/']).next().unwrap_or("").to_owned())
-                .chars()
-                .take(80)
-                .collect(),
-            is_default: Some(index) == default,
-        })
-        .collect();
+            name: if dos {
+                format!("{name} (GOG's DOSBox, via Wine)")
+            } else {
+                name
+            },
+            is_default: is_default && !dos,
+            dosbox: false,
+        });
+    }
     tasks.sort_by_key(|t| !t.is_default);
     Ok(engine_infos.chain(tasks).collect())
 }
 
+/// A manifest task's program, working folder and arguments, resolved
+/// inside the game folder (case-insensitively, as on Windows).
+struct ResolvedTask {
+    program: PathBuf,
+    cwd: PathBuf,
+    args: Vec<String>,
+}
+
+fn resolve_task(dir: &Path, task: &PlayTask) -> Result<ResolvedTask> {
+    let rel = windows_rel(task.path());
+    join_confined(dir, &rel)?;
+    let program = crate::fsutil::resolve_ci(dir, &rel);
+    if !program.is_file() {
+        return Err(Error::Launch(format!("{} is missing", task.path())));
+    }
+    let cwd = match task.working_dir.as_deref().filter(|w| !w.is_empty()) {
+        Some(w) => {
+            let rel = windows_rel(w);
+            join_confined(dir, &rel)?;
+            crate::fsutil::resolve_ci(dir, &rel)
+        }
+        None => program
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| dir.to_path_buf()),
+    };
+    let args = split_windows_args(task.arguments.as_deref().unwrap_or(""));
+    Ok(ResolvedTask { program, cwd, args })
+}
+
+/// GOG's `DOSBOX\dosbox.exe -conf "..\x.conf" …` task as a DOSBox Staging game.
+fn dosbox_game(dir: &Path, task: &ResolvedTask) -> Option<crate::dosbox::GogDosbox> {
+    let is_dosbox = task
+        .program
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("dosbox.exe"));
+    if !is_dosbox {
+        return None;
+    }
+    crate::dosbox::from_windows(dir, &task.cwd, &task.args)
+}
+
+/// Split a Windows command line the way most programs (MSVC's runtime) do:
+/// whitespace separates, double quotes group, `\"` is a literal quote.
+fn split_windows_args(s: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut any) = (false, false);
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+                any = true;
+            }
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    args.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        args.push(cur);
+    }
+    args
+}
+
 /// A play task from GOG's `goggame-<id>.info` manifest: `task` (an index
 /// from [`windows_tasks`]) or the primary one. Paths in the manifest are
-/// untrusted and confined to the game directory.
-pub fn windows_spec(dir: &Path, id: u64, task: Option<usize>) -> Result<LaunchSpec> {
+/// untrusted and confined to the game directory. `settings_file` is where
+/// Goggles' DOSBox settings go when the task runs in DOSBox Staging.
+pub fn windows_spec(
+    dir: &Path,
+    id: u64,
+    task: Option<usize>,
+    options: crate::GameOptions,
+    settings_file: &Path,
+) -> Result<LaunchSpec> {
     match task {
+        Some(t) if t >= DOSBOX_WIN_BASE => {}
         Some(t) if t >= ENGINE_TASK_BASE => return engine_spec(dir, id, t),
         None => {
             if let Some((t, _)) = engine_tasks(dir, id).first() {
@@ -290,41 +467,49 @@ pub fn windows_spec(dir: &Path, id: u64, task: Option<usize>) -> Result<LaunchSp
         Some(_) => {}
     }
     let info = read_manifest(dir, id)?;
-    let task = match task {
-        Some(i) => info
-            .play_tasks
-            .get(i)
-            .filter(|t| t.launchable())
-            .ok_or_else(|| {
-                Error::Launch("that launch option is no longer in the game manifest".into())
-            })?,
-        None => default_task(&info.play_tasks)
-            .and_then(|i| info.play_tasks.get(i))
-            .ok_or_else(|| Error::Launch("the game manifest has no launchable task".into()))?,
+    let (index, want_staging) = match task {
+        Some(t) if t >= DOSBOX_WIN_BASE => (t - DOSBOX_WIN_BASE, true),
+        Some(i) => (i, false),
+        None => (
+            default_task(&info.play_tasks)
+                .ok_or_else(|| Error::Launch("the game manifest has no launchable task".into()))?,
+            crate::dosbox::staging().is_some(),
+        ),
     };
+    let entry = info
+        .play_tasks
+        .get(index)
+        .filter(|t| t.launchable())
+        .ok_or_else(|| {
+            Error::Launch("that launch option is no longer in the game manifest".into())
+        })?;
+    let resolved = resolve_task(dir, entry)?;
 
-    let program = join_confined(dir, &windows_rel(task.path()))?;
-    if !program.is_file() {
-        return Err(Error::Launch(format!("{} is missing", task.path())));
+    if want_staging
+        && let Some(program) = crate::dosbox::staging()
+        && let Some(game) = dosbox_game(dir, &resolved)
+    {
+        let text = crate::dosbox::settings(&game, options.dos_picture, options.dos_cpu);
+        crate::fsutil::write_atomic(settings_file, text.as_bytes())?;
+        let args = crate::dosbox::args(&game, settings_file)
+            .ok_or_else(|| Error::Launch("the game folder's path isn't valid UTF-8".into()))?;
+        return Ok(LaunchSpec {
+            program: program.to_path_buf(),
+            args,
+            cwd: game.cwd,
+            windows: false,
+            engine: true,
+        });
     }
-    let cwd = match task.working_dir.as_deref().filter(|w| !w.is_empty()) {
-        Some(w) => join_confined(dir, &windows_rel(w))?,
-        None => program
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| dir.to_path_buf()),
-    };
-    let args = task
-        .arguments
-        .as_deref()
-        .unwrap_or("")
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    if task.is_some_and(|t| t >= DOSBOX_WIN_BASE) {
+        return Err(Error::Launch(
+            "DOSBox Staging or the game's DOSBox settings aren't available".into(),
+        ));
+    }
     Ok(LaunchSpec {
-        program,
-        args,
-        cwd,
+        program: resolved.program,
+        args: resolved.args,
+        cwd: resolved.cwd,
         windows: true,
         engine: false,
     })
@@ -548,6 +733,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_args_respect_quotes() {
+        assert_eq!(
+            split_windows_args(r#"-conf "..\a b.conf" -noconsole  -c "exit" "" x\"y"#),
+            [
+                "-conf",
+                r"..\a b.conf",
+                "-noconsole",
+                "-c",
+                "exit",
+                "",
+                "x\"y"
+            ]
+        );
+        assert!(split_windows_args("   ").is_empty());
+    }
+
+    #[test]
+    fn manifest_paths_ignore_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir(dir.join("DOSBox")).unwrap();
+        std::fs::write(dir.join("DOSBox/DOSBox.exe"), b"").unwrap();
+        let rel = windows_rel(r"DOSBOX\dosbox.exe");
+        assert_eq!(
+            crate::fsutil::resolve_ci(dir, &rel),
+            dir.join("DOSBox/DOSBox.exe")
+        );
+        // Unknown names are kept as written.
+        assert_eq!(
+            crate::fsutil::resolve_ci(dir, Path::new("nope/x")),
+            dir.join("nope/x")
+        );
+        assert_eq!(
+            crate::fsutil::resolve_relative(dir, &dir.join("DOSBox"), r"..\dosbox\DOSBOX.EXE"),
+            Some(dir.join("DOSBox/DOSBox.exe"))
+        );
+        assert_eq!(
+            crate::fsutil::resolve_relative(dir, &dir.join("DOSBox"), r"..\..\x"),
+            None
+        );
+    }
+
+    #[test]
     fn devilutionx_tasks_need_the_data_files() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -616,7 +844,14 @@ mod tests {
                 {"isPrimary":true,"type":"FileTask","path":"bin\\game.exe","arguments":"-windowed"}]}"#,
         )
         .unwrap();
-        let s = windows_spec(dir, 42, None).unwrap();
+        let s = windows_spec(
+            dir,
+            42,
+            None,
+            crate::GameOptions::default(),
+            &dir.join("dosbox.conf"),
+        )
+        .unwrap();
         assert_eq!(s.program, dir.join("bin/game.exe"));
         assert_eq!(s.args, vec!["-windowed"]);
 
@@ -625,7 +860,16 @@ mod tests {
             r#"{"playTasks":[{"isPrimary":true,"type":"FileTask","path":"..\\..\\evil.exe"}]}"#,
         )
         .unwrap();
-        assert!(windows_spec(dir, 42, None).is_err());
+        assert!(
+            windows_spec(
+                dir,
+                42,
+                None,
+                crate::GameOptions::default(),
+                &dir.join("dosbox.conf")
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -669,16 +913,47 @@ mod tests {
             vec![(1, "Hellfire", true), (0, "Diablo", false)]
         );
         assert_eq!(
-            windows_spec(dir, 7, None).unwrap().program,
+            windows_spec(
+                dir,
+                7,
+                None,
+                crate::GameOptions::default(),
+                &dir.join("dosbox.conf")
+            )
+            .unwrap()
+            .program,
             dir.join("hellfire/hellfire.exe")
         );
-        let s = windows_spec(dir, 7, Some(1)).unwrap();
+        let s = windows_spec(
+            dir,
+            7,
+            Some(1),
+            crate::GameOptions::default(),
+            &dir.join("dosbox.conf"),
+        )
+        .unwrap();
         assert_eq!(s.program, dir.join("hellfire/hellfire.exe"));
         assert_eq!(s.cwd, dir.join("hellfire"));
         assert!(
-            windows_spec(dir, 7, Some(2)).is_err(),
+            windows_spec(
+                dir,
+                7,
+                Some(2),
+                crate::GameOptions::default(),
+                &dir.join("dosbox.conf")
+            )
+            .is_err(),
             "documents can't be launched"
         );
-        assert!(windows_spec(dir, 7, Some(9)).is_err());
+        assert!(
+            windows_spec(
+                dir,
+                7,
+                Some(9),
+                crate::GameOptions::default(),
+                &dir.join("dosbox.conf")
+            )
+            .is_err()
+        );
     }
 }

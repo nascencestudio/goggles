@@ -27,6 +27,7 @@ Flatpak:
       (`/run/user/…/doc/…`) is turned back into the real path (`sandbox.rs`), or the user is
       told the `flatpak override` command
 - [x] Compat libs for older GOG Linux games: libjpeg.so.8, libbsd/libmd, SDL 1.2 (sdl12-compat),
+      libFLAC.so.8 (FLAC 1.3.4) + libcaca.so.0 for GOG's DOSBox builds (Cannon Fodder, 2026-12-19),
       GLU. Add more as games report missing libraries (64-bit only so far)
 - [ ] 32-bit versions of the compat libs, if 32-bit Linux games need them
 - [x] innoextract (upstream master 6e9e34e, 1.10-dev) + static Boost 1.92 built in
@@ -100,6 +101,20 @@ Housekeeping:
       presentation=windowed, root-folder Diablo.exe, cnc-ddraw 7.1 (fullscreen + windowed GL),
       PROTON_NO_NTSYNC, PROTON_ENABLE_WAYLAND, virtual desktop (X BadWindow), GE-Proton10-34.
       Everything reverted; GOG's ddraw.dll restored.
+- [x] **DOSBox Staging for GOG's DOS games** (2026-12-19): GOG's Linux DOS games bundle DOSBox
+      0.74/SDL 1.2 (garbled `output=overlay`, no reliable fullscreen, `cycles=max` lag).
+      `dosbox.rs`: detect `run_dosbox "a.conf" "b.conf"` in start.sh, run Staging with GOG's
+      confs + Goggles' own `data/dosbox/<id>.conf` last (game folder never edited). Options:
+      Picture (sharp/CRT/smooth), CPU speed (Automatic = 20000 when GOG says max / 386 / 486 /
+      Pentium). "GOG's DOSBox (original)" stays in the menu. Built in the Flatpak (0.83.1 +
+      SDL2_image, iir1, asio, munt, FluidSynth (no drivers), zlib-ng; Flathub's SDL2 patch)
+- [x] Cannon Fodder plays through Goggles with DOSBox Staging (2026-12-19)
+- [x] Windows-installed GOG DOS games (Warcraft, 2026-12-19): `DOSBOX\\dosbox.exe -conf ..` tasks
+      get a "(DOSBox Staging)" variant that Play starts; GOG's stays as "(GOG's DOSBox, via Wine)".
+      Also fixed for all Windows games: manifest paths matched case-insensitively, arguments
+      split Windows-style (quotes), and GOG script `supportData` actions carried out once per
+      script version (copies `__support/...` into the game folder; confined, no symlinks)
+- [x] Warcraft plays well through Goggles (2026-12-19)
 - [x] **DevilutionX for Diablo/Hellfire** (GOG id 1412601690), decided 2026-12-18: built
       from source into the Flatpak (1.5.5 vendored tarball; no Discord, no ZeroTier).
       `launch.rs` engine tasks: Play = "Diablo (DevilutionX)" (`--diablo --data-dir <root>`),

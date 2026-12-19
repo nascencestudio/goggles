@@ -133,6 +133,67 @@ pub fn join_confined(root: &Path, rel: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// `root.join(rel)` with each component matched case-insensitively against
+/// what's on disk, as Windows would (GOG's manifests say `DOSBOX\dosbox.exe`
+/// for a file installed as `DOSBOX/DOSBox.exe`). An exact match wins; a
+/// component with no match is kept as written. `rel` must already be
+/// confined (see [`join_confined`]).
+pub fn resolve_ci(root: &Path, rel: &Path) -> PathBuf {
+    let mut out = root.to_path_buf();
+    for comp in rel.components() {
+        let Component::Normal(part) = comp else {
+            continue;
+        };
+        let exact = out.join(part);
+        if std::fs::symlink_metadata(&exact).is_ok() {
+            out = exact;
+            continue;
+        }
+        let found = part.to_str().and_then(|want| {
+            std::fs::read_dir(&out).ok()?.flatten().find_map(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(want))
+                    .then(|| e.path())
+            })
+        });
+        out = found.unwrap_or(exact);
+    }
+    out
+}
+
+/// A Windows-style relative path (`..\x.conf`) taken from `base` (a folder
+/// inside `root`), resolved lexically and case-insensitively. `None` if it
+/// would leave `root`, is absolute, or names a drive.
+pub fn resolve_relative(root: &Path, base: &Path, path: &str) -> Option<PathBuf> {
+    if path.contains(':') || path.starts_with(['\\', '/']) {
+        return None;
+    }
+    let mut parts: Vec<String> = base
+        .strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|c| match c {
+            Component::Normal(p) => p.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    for part in path.split(['\\', '/']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            p => parts.push(p.to_owned()),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let rel: PathBuf = parts.iter().collect();
+    Some(resolve_ci(root, &rel))
+}
+
 /// True if `child` resolves (following symlinks) to a path strictly inside
 /// `root`. Both paths must exist.
 pub fn is_strictly_inside(root: &Path, child: &Path) -> bool {

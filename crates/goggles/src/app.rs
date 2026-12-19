@@ -1155,16 +1155,25 @@ impl GogglesApp {
                     self.actions.push(Action::OpenLog(id));
                 }
             }
-            if inst.os == "windows" {
+            let is_dos = self
+                .play_tasks
+                .get(&id)
+                .is_some_and(|t| t.iter().any(|t| t.dosbox));
+            if inst.os == "windows" || is_dos {
                 ui.add_space(6.0);
                 egui::CollapsingHeader::new(RichText::new("Compatibility").color(TEXT_DIM).size(12.0))
                     .id_salt(("compat", id))
                     .show(ui, |ui| {
                         let mut o = inst.options;
-                        ui.checkbox(&mut o.bundled_wrappers, "Use the game's bundled DirectX wrapper")
-                            .on_hover_text("Prefer DLLs like ddraw.dll that GOG ships next to the game over Wine's own. Fixes white screens in many old games.");
-                        ui.checkbox(&mut o.wined3d, "Use WineD3D instead of DXVK")
-                            .on_hover_text("Wine's OpenGL-based Direct3D. Slower, but some old games draw correctly only with it.");
+                        if inst.os == "windows" {
+                            ui.checkbox(&mut o.bundled_wrappers, "Use the game's bundled DirectX wrapper")
+                                .on_hover_text("Prefer DLLs like ddraw.dll that GOG ships next to the game over Wine's own. Fixes white screens in many old games.");
+                            ui.checkbox(&mut o.wined3d, "Use WineD3D instead of DXVK")
+                                .on_hover_text("Wine's OpenGL-based Direct3D. Slower, but some old games draw correctly only with it.");
+                        }
+                        if is_dos {
+                            dos_options(ui, id, &mut o);
+                        }
                         ui.label(RichText::new("Applies from the next launch.").color(TEXT_FAINT).size(11.0));
                         if o != inst.options {
                             self.actions.push(Action::SetGameOptions(id, o));
@@ -2076,6 +2085,47 @@ fn runner_name(r: Runner) -> &'static str {
         Runner::Umu => "umu-launcher",
         Runner::Wine => "Wine",
     }
+}
+
+/// DOSBox Staging choices for a DOS game: picture style and CPU speed.
+fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
+    use goggles_core::dosbox::{CpuSpeed, Picture};
+    egui::Grid::new(("dos-opts", id)).num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+        ui.label("Picture");
+        let name = |p: Picture| match p {
+            Picture::Sharp => "Sharp pixels",
+            Picture::Crt => "CRT monitor look",
+            Picture::Smooth => "Smooth",
+        };
+        egui::ComboBox::from_id_salt(("dos-picture", id))
+            .selected_text(name(o.dos_picture))
+            .show_ui(ui, |ui| {
+                for p in [Picture::Sharp, Picture::Crt, Picture::Smooth] {
+                    ui.selectable_value(&mut o.dos_picture, p, name(p));
+                }
+            })
+            .response
+            .on_hover_text("Sharp: crisp pixels at the right shape. CRT: scanlines and glow, like an old monitor. Smooth: softened pixels.");
+        ui.end_row();
+
+        ui.label("CPU speed");
+        let name = |c: CpuSpeed| match c {
+            CpuSpeed::Automatic => "Automatic",
+            CpuSpeed::I386 => "386",
+            CpuSpeed::I486 => "486",
+            CpuSpeed::Pentium => "Pentium",
+        };
+        egui::ComboBox::from_id_salt(("dos-cpu", id))
+            .selected_text(name(o.dos_cpu))
+            .show_ui(ui, |ui| {
+                for c in [CpuSpeed::Automatic, CpuSpeed::I386, CpuSpeed::I486, CpuSpeed::Pentium] {
+                    ui.selectable_value(&mut o.dos_cpu, c, name(c));
+                }
+            })
+            .response
+            .on_hover_text("Automatic uses GOG's setting, but a fixed 486 speed where GOG says \"as fast as possible\" (that makes DOSBox lag). Pick another if the game runs too fast or too slow.");
+        ui.end_row();
+    });
 }
 
 #[cfg(test)]

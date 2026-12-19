@@ -13,6 +13,7 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod covers;
+pub mod dosbox;
 pub mod download;
 pub mod error;
 pub mod fsutil;
@@ -119,6 +120,10 @@ pub struct GameOptions {
     /// Prefer the DirectX/sound wrapper DLLs the game ships with over
     /// Wine's built-ins (see [`launch::native_overrides`]).
     pub bundled_wrappers: bool,
+    /// DOS games (DOSBox Staging): how the picture is drawn.
+    pub dos_picture: dosbox::Picture,
+    /// DOS games (DOSBox Staging): emulated CPU speed.
+    pub dos_cpu: dosbox::CpuSpeed,
 }
 
 impl Default for GameOptions {
@@ -126,6 +131,8 @@ impl Default for GameOptions {
         GameOptions {
             wined3d: false,
             bundled_wrappers: true,
+            dos_picture: dosbox::Picture::default(),
+            dos_cpu: dosbox::CpuSpeed::default(),
         }
     }
 }
@@ -759,9 +766,37 @@ impl Goggles {
             return Vec::new();
         };
         if record.os == "linux" {
-            return Vec::new();
+            return launch::linux_tasks(&record.path);
         }
+        // Some launch options only exist once GOG's support files are in
+        // place (DOS games' DOSBox configs). A one-off, small copy.
+        self.apply_support_data(&record.path, id);
         launch::windows_tasks(&record.path, id).unwrap_or_default()
+    }
+
+    /// GOG's `supportData` script actions (files GOG keeps in `__support`
+    /// that belong in the game folder), done once per script version, like
+    /// GOG Galaxy does after installing. Failures are logged, not fatal.
+    fn apply_support_data(&self, dir: &std::path::Path, id: u64) {
+        use sha2::Digest;
+        let Some(bytes) = gogscript::script_bytes(dir, id) else {
+            return;
+        };
+        let hash = hex::encode(&sha2::Sha256::digest(&bytes)[..8]);
+        let marker_dir = self.paths.data_dir.join("support");
+        let marker = marker_dir.join(format!("{id}-{hash}"));
+        if marker.exists() {
+            return;
+        }
+        match gogscript::apply_support_data(dir, id) {
+            Ok(n) => {
+                tracing::info!("game {id}: copied {n} support file(s)");
+                if fsutil::create_private_dir(&marker_dir).is_ok() {
+                    let _ = std::fs::write(&marker, b"");
+                }
+            }
+            Err(e) => tracing::warn!("game {id}: support files not copied: {e}"),
+        }
     }
 
     /// Launch with a specific play task (`None` = the primary one).
@@ -784,9 +819,15 @@ impl Goggles {
                 record.path.display()
             )));
         }
+        let dosbox_dir = self.paths.data_dir.join("dosbox");
+        fsutil::create_private_dir(&dosbox_dir)?;
+        let dosbox_settings = dosbox_dir.join(format!("{id}.conf"));
         let spec = match record.os.as_str() {
-            "linux" => launch::native_linux_spec(&record.path)?,
-            _ => launch::windows_spec(&record.path, id, task)?,
+            "linux" => launch::linux_spec(&record.path, task, record.options, &dosbox_settings)?,
+            _ => {
+                self.apply_support_data(&record.path, id);
+                launch::windows_spec(&record.path, id, task, record.options, &dosbox_settings)?
+            }
         };
         // A game's own program must come from its folder. Engines (DevilutionX)
         // come from Goggles' folder or PATH, never from game files; their

@@ -1,0 +1,381 @@
+//! GOG's DOS games on Linux, played with DOSBox Staging.
+//!
+//! GOG ships these with DOSBox 0.74 on SDL 1.2, whose 'overlay' output is
+//! garbled on modern desktops, which can't go fullscreen reliably and lags.
+//! Goggles runs the same game with DOSBox Staging instead, using GOG's own
+//! `.conf` files unchanged plus a small settings file of its own, loaded
+//! last. Nothing in the game folder is edited.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+
+/// How DOS games are drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Picture {
+    /// Crisp pixels at the right aspect ratio.
+    #[default]
+    Sharp,
+    /// Scanlines and glow, like a CRT monitor.
+    Crt,
+    /// Bilinear filtering.
+    Smooth,
+}
+
+/// Speed of the emulated CPU.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuSpeed {
+    /// GOG's setting, except that "as fast as possible" (`max`) becomes a
+    /// fixed 486-class speed: `max` makes DOSBox lag.
+    #[default]
+    Automatic,
+    I386,
+    I486,
+    Pentium,
+}
+
+/// Cycles per millisecond for each speed (DOSBox Staging's own ballpark
+/// table: 386DX-33 ≈ 6000, 486DX/2-66 ≈ 25000, Pentium 90 ≈ 50000).
+const CYCLES_386: u32 = 6000;
+const CYCLES_486: u32 = 20000;
+const CYCLES_PENTIUM: u32 = 60000;
+
+/// A GOG DOSBox game: the `.conf` files GOG passes to DOSBox, in order, and
+/// the folder DOSBox starts in (their `mount` paths are relative to it).
+/// Every path is inside the game folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GogDosbox {
+    pub confs: Vec<PathBuf>,
+    pub cwd: PathBuf,
+}
+
+/// Largest start.sh we read.
+const MAX_SCRIPT: u64 = 64 * 1024;
+
+/// Recognise a GOG DOSBox game by its `start.sh`, which calls
+/// `run_dosbox "<name>.conf" "<name>_single.conf"`. The script is untrusted:
+/// only names that are plain `.conf` files in `dir` are accepted.
+pub fn detect(dir: &Path) -> Option<GogDosbox> {
+    let script = dir.join("start.sh");
+    if std::fs::metadata(&script).ok()?.len() > MAX_SCRIPT {
+        return None;
+    }
+    let text = std::fs::read_to_string(&script).ok()?;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("run_dosbox ") || l.starts_with("run_dosbox\t"))?;
+    let mut confs = Vec::new();
+    for name in quoted_args(line) {
+        let ok = !name.is_empty()
+            && name.len() <= 255
+            && name.to_ascii_lowercase().ends_with(".conf")
+            && !name.contains(['/', '\\'])
+            && !name.starts_with('.');
+        if !ok {
+            return None;
+        }
+        let path = dir.join(name);
+        // A regular file, not a symlink that could point anywhere.
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        confs.push(path);
+    }
+    (!confs.is_empty() && confs.len() <= 4).then(|| GogDosbox {
+        confs,
+        cwd: dir.to_path_buf(),
+    })
+}
+
+/// A Windows-installed GOG DOS game: the arguments of its
+/// `DOSBOX\dosbox.exe` task (`-conf "..\x.conf" -conf … -noconsole -c exit`),
+/// relative to its working folder `cwd`. Each `-conf` must resolve inside
+/// `dir` to a regular `.conf` file.
+pub fn from_windows(dir: &Path, cwd: &Path, args: &[String]) -> Option<GogDosbox> {
+    if cwd != dir && !crate::fsutil::is_strictly_inside(dir, cwd) {
+        return None;
+    }
+    let mut confs = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if !a.eq_ignore_ascii_case("-conf") {
+            continue;
+        }
+        let name = it.next()?;
+        if !name.to_ascii_lowercase().ends_with(".conf") {
+            return None;
+        }
+        let path = crate::fsutil::resolve_relative(dir, cwd, name)?;
+        let regular = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+        if !regular || !crate::fsutil::is_strictly_inside(dir, &path) {
+            return None;
+        }
+        confs.push(path);
+    }
+    (!confs.is_empty() && confs.len() <= 4).then(|| GogDosbox {
+        confs,
+        cwd: cwd.to_path_buf(),
+    })
+}
+
+/// The double-quoted words of a shell line (GOG's scripts quote every
+/// argument; anything fancier isn't one of theirs).
+fn quoted_args(line: &str) -> Vec<&str> {
+    line.split('"').skip(1).step_by(2).collect()
+}
+
+/// DOSBox Staging: next to Goggles' own binary (the Flatpak builds it into
+/// /app/bin as `dosbox`), else `dosbox-staging` on PATH, else a `dosbox` on
+/// PATH that really is Staging (plain DOSBox would bring the old problems
+/// back). Looked up once.
+pub fn staging() -> Option<&'static Path> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let beside = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|d| d.join("dosbox")))
+                .filter(|p| crate::launch::is_executable(p) && is_staging(p));
+            beside
+                .or_else(|| crate::launch::which("dosbox-staging"))
+                .or_else(|| crate::launch::which("dosbox").filter(|p| is_staging(p)))
+        })
+        .as_deref()
+}
+
+fn is_staging(program: &Path) -> bool {
+    std::process::Command::new(program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains("dosbox-staging")
+        })
+}
+
+/// The `[cpu] cycles` value the game's own configs set (the last one wins,
+/// as in DOSBox), lowercased.
+fn gog_cycles(confs: &[PathBuf]) -> Option<String> {
+    let mut value = None;
+    for conf in confs {
+        let Ok(text) = std::fs::read_to_string(conf) else {
+            continue;
+        };
+        let mut in_cpu = false;
+        for line in text.lines().map(str::trim) {
+            if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                in_cpu = section.trim().eq_ignore_ascii_case("cpu");
+            } else if in_cpu
+                && let Some((key, v)) = line.split_once('=')
+                && key.trim().eq_ignore_ascii_case("cycles")
+            {
+                value = Some(v.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    value
+}
+
+/// Goggles' own settings, loaded after GOG's files.
+pub fn settings(game: &GogDosbox, picture: Picture, cpu: CpuSpeed) -> String {
+    let mut out =
+        String::from("# Written by Goggles on every launch; loaded after GOG's own files.\n");
+    let fixed = match cpu {
+        CpuSpeed::I386 => Some(CYCLES_386),
+        CpuSpeed::I486 => Some(CYCLES_486),
+        CpuSpeed::Pentium => Some(CYCLES_PENTIUM),
+        CpuSpeed::Automatic => None,
+    };
+    match fixed {
+        Some(n) => out.push_str(&format!(
+            "[cpu]\ncpu_cycles = {n}\ncpu_cycles_protected = {n}\n"
+        )),
+        None => {
+            // GOG mostly says `max`; a fixed value or a range is kept as is.
+            let max = gog_cycles(&game.confs)
+                .is_none_or(|c| c.starts_with("max") || c.starts_with("auto"));
+            if max {
+                out.push_str(&format!("[cpu]\ncpu_cycles = {CYCLES_486}\n"));
+            }
+        }
+    }
+    let shader = match picture {
+        Picture::Sharp => "sharp",
+        Picture::Crt => "crt-auto",
+        Picture::Smooth => "bilinear",
+    };
+    out.push_str(&format!("[render]\nshader = {shader}\n"));
+    out
+}
+
+/// Arguments for DOSBox Staging, as GOG's `run_dosbox` passes them to its
+/// own DOSBox, plus `settings_file` last. Staging's own primary and local
+/// configs are skipped, so only these files apply.
+pub fn args(game: &GogDosbox, settings_file: &Path) -> Option<Vec<String>> {
+    let mut args = vec!["--noprimaryconf".to_owned(), "--nolocalconf".to_owned()];
+    for conf in game
+        .confs
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([settings_file])
+    {
+        args.push("--conf".to_owned());
+        args.push(conf.to_str()?.to_owned());
+    }
+    args.extend(["-c".to_owned(), "exit".to_owned()]);
+    Some(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game_dir(script: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("start.sh"), script).unwrap();
+        tmp
+    }
+
+    const GOG_SCRIPT: &str = "#!/bin/bash\nrun_game() {\n run_dosbox \"dosboxGame.conf\" \"dosboxGame_single.conf\"\n}\n";
+
+    #[test]
+    fn detects_gog_dosbox_games() {
+        let tmp = game_dir(GOG_SCRIPT);
+        // The configs must exist.
+        assert_eq!(detect(tmp.path()), None);
+        std::fs::write(tmp.path().join("dosboxGame.conf"), "[cpu]\ncycles=max\n").unwrap();
+        std::fs::write(tmp.path().join("dosboxGame_single.conf"), "[autoexec]\n").unwrap();
+        let g = detect(tmp.path()).unwrap();
+        assert_eq!(g.cwd, tmp.path());
+        assert_eq!(
+            g.confs,
+            [
+                tmp.path().join("dosboxGame.conf"),
+                tmp.path().join("dosboxGame_single.conf")
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_conf_names() {
+        for bad in [
+            "../x.conf",
+            "/etc/x.conf",
+            "sub/x.conf",
+            "x.sh",
+            ".hidden.conf",
+            "",
+        ] {
+            let tmp = game_dir(&format!("run_dosbox \"{bad}\"\n"));
+            assert_eq!(detect(tmp.path()), None, "{bad}");
+        }
+        // The function definition itself isn't a call.
+        let tmp = game_dir("run_dosbox() {\n  ./dosbox/dosbox -conf \"${1}\"\n}\n");
+        assert_eq!(detect(tmp.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_confs() {
+        let tmp = game_dir("run_dosbox \"a.conf\"\n");
+        std::os::unix::fs::symlink("/etc/hostname", tmp.path().join("a.conf")).unwrap();
+        assert_eq!(detect(tmp.path()), None);
+    }
+
+    #[test]
+    fn automatic_speed_replaces_max_only() {
+        let tmp = game_dir(GOG_SCRIPT);
+        let conf = tmp.path().join("dosboxGame.conf");
+        std::fs::write(&conf, "[cpu]\ncore=auto\ncycles=max\n").unwrap();
+        let g = GogDosbox {
+            confs: vec![conf.clone()],
+            cwd: tmp.path().to_path_buf(),
+        };
+        let s = settings(&g, Picture::Sharp, CpuSpeed::Automatic);
+        assert!(
+            s.contains("cpu_cycles = 20000") && s.contains("shader = sharp"),
+            "{s}"
+        );
+        std::fs::write(&conf, "[CPU]\r\ncycles = fixed 8000\r\n").unwrap();
+        let s = settings(&g, Picture::Crt, CpuSpeed::Automatic);
+        assert!(
+            !s.contains("cpu_cycles") && s.contains("shader = crt-auto"),
+            "{s}"
+        );
+        let s = settings(&g, Picture::Smooth, CpuSpeed::I386);
+        assert!(
+            s.contains("cpu_cycles = 6000") && s.contains("cpu_cycles_protected = 6000"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn args_keep_gog_order_and_add_ours_last() {
+        let g = GogDosbox {
+            confs: vec![PathBuf::from("/g/a.conf"), PathBuf::from("/g/b.conf")],
+            cwd: PathBuf::from("/g"),
+        };
+        let a = args(&g, Path::new("/d/goggles.conf")).unwrap();
+        assert_eq!(
+            a,
+            [
+                "--noprimaryconf",
+                "--nolocalconf",
+                "--conf",
+                "/g/a.conf",
+                "--conf",
+                "/g/b.conf",
+                "--conf",
+                "/d/goggles.conf",
+                "-c",
+                "exit"
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_dosbox_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir(dir.join("DOSBOX")).unwrap();
+        std::fs::write(dir.join("dosbox_war.conf"), "").unwrap();
+        std::fs::write(dir.join("dosbox_war_single.conf"), "").unwrap();
+        let args: Vec<String> = [
+            "-conf",
+            "..\\DOSBOX_WAR.conf",
+            "-conf",
+            "..\\dosbox_war_single.conf",
+            "-noconsole",
+            "-c",
+            "exit",
+        ]
+        .map(String::from)
+        .to_vec();
+        let g = from_windows(dir, &dir.join("DOSBOX"), &args).unwrap();
+        assert_eq!(
+            g.confs,
+            [
+                dir.join("dosbox_war.conf"),
+                dir.join("dosbox_war_single.conf")
+            ]
+        );
+        assert_eq!(g.cwd, dir.join("DOSBOX"));
+        // Out of the game folder, absolute, or not a .conf: refused.
+        for bad in [
+            "..\\..\\x.conf",
+            "C:\\x.conf",
+            "\\x.conf",
+            "..\\dosbox_war.txt",
+        ] {
+            let a = vec!["-conf".to_owned(), bad.to_owned()];
+            assert_eq!(from_windows(dir, &dir.join("DOSBOX"), &a), None, "{bad}");
+        }
+    }
+}

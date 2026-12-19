@@ -6,8 +6,9 @@
 //! are turned into a `.reg` file and imported into the game's Wine prefix.
 //!
 //! Deliberately limited, because the script is untrusted input:
-//! * Only `setRegistry`; `Execute` actions (arbitrary programs, often "as
-//!   admin") are never run.
+//! * Only `setRegistry` and `supportData` (copy files GOG put in
+//!   `__support/` into the game folder); `Execute` actions (arbitrary
+//!   programs, often "as admin") are never run.
 //! * Only keys under `HKCU\Software\` and `HKLM\Software\`.
 //! * Values are never deleted (`deleteSubkeys` is ignored).
 //! * Strings are escaped; binary data must decode cleanly or the value is
@@ -50,19 +51,171 @@ struct RegArgs {
     value_data: Option<String>,
     #[serde(default)]
     value_type: Option<String>,
+    // supportData
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    overwrite: Option<bool>,
 }
 
 const MAX_SCRIPT: u64 = 1024 * 1024;
+
+fn load(dir: &Path, id: u64) -> Option<Script> {
+    let path = dir.join(format!("goggame-{id}.script"));
+    if std::fs::metadata(&path).ok()?.len() > MAX_SCRIPT {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(&path).ok()?).ok()
+}
+
+/// The raw script, to notice when it changes (e.g. after an update).
+pub fn script_bytes(dir: &Path, id: u64) -> Option<Vec<u8>> {
+    let path = dir.join(format!("goggame-{id}.script"));
+    if std::fs::metadata(&path).ok()?.len() > MAX_SCRIPT {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// Carry out the script's `supportData` actions: copy `{supportDir}/…`
+/// (GOG's `__support` folder) to `{app}/…`, or create an empty `{app}/…`
+/// folder. Both ends must stay inside the game folder; only regular files
+/// and folders are copied, never symlinks, and nothing is written through a
+/// symlink. Returns how many files were copied.
+pub fn apply_support_data(dir: &Path, id: u64) -> std::io::Result<usize> {
+    let Some(script) = load(dir, id) else {
+        return Ok(0);
+    };
+    let mut copied = 0;
+    for action in &script.actions {
+        let Some(install) = &action.install else {
+            continue;
+        };
+        if install.action.as_deref() != Some("supportData") {
+            continue;
+        }
+        let Some(args) = &install.arguments else {
+            continue;
+        };
+        let Some(target) = args
+            .target
+            .as_deref()
+            .and_then(|t| placeholder_path(t, "{app}", dir))
+        else {
+            continue;
+        };
+        let support = dir.join("__support");
+        let source = args
+            .source
+            .as_deref()
+            .map(|s| placeholder_path(s, "{supportDir}", &support));
+        let folder = args.kind.as_deref() != Some("file");
+        let overwrite = args.overwrite.unwrap_or(false);
+        match source {
+            // Source given but unusable: skip the action.
+            Some(None) => continue,
+            Some(Some(src)) if folder => copied += copy_tree(dir, &src, &target, overwrite)?,
+            Some(Some(src)) => copied += usize::from(copy_file(dir, &src, &target, overwrite)?),
+            None if folder && safe_parent(dir, &target) => std::fs::create_dir_all(&target)?,
+            None => {}
+        }
+    }
+    Ok(copied)
+}
+
+/// `{placeholder}/rel/path` → `base/rel/path`, with only plain components
+/// (no `..`, no absolute parts). `{app}` alone is the game folder itself.
+fn placeholder_path(value: &str, placeholder: &str, base: &Path) -> Option<std::path::PathBuf> {
+    let rest = value.strip_prefix(placeholder)?;
+    let mut out = base.to_path_buf();
+    for part in rest.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            p if p.contains(':') => return None,
+            p => out.push(p),
+        }
+    }
+    Some(out)
+}
+
+/// True if every existing ancestor of `path` up to `root` is a real folder
+/// (not a symlink), and `path` is under `root`.
+fn safe_parent(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    true
+}
+
+fn copy_file(root: &Path, src: &Path, dst: &Path, overwrite: bool) -> std::io::Result<bool> {
+    let Ok(meta) = std::fs::symlink_metadata(src) else {
+        return Ok(false);
+    };
+    if !meta.is_file() || !safe_parent(root, dst) {
+        return Ok(false);
+    }
+    match std::fs::symlink_metadata(dst) {
+        Ok(m) if !m.is_file() => return Ok(false),
+        Ok(_) if !overwrite => return Ok(false),
+        _ => {}
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(src, dst)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o755 | 0o600;
+        std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode))?;
+    }
+    Ok(true)
+}
+
+fn copy_tree(root: &Path, src: &Path, dst: &Path, overwrite: bool) -> std::io::Result<usize> {
+    if !std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) {
+        return Ok(0);
+    }
+    let mut copied = 0;
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
+    while let Some((from, to)) = stack.pop() {
+        if !safe_parent(root, &to) {
+            continue;
+        }
+        std::fs::create_dir_all(&to)?;
+        for entry in std::fs::read_dir(&from)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            let (s, d) = (entry.path(), to.join(entry.file_name()));
+            if ft.is_dir() {
+                stack.push((s, d));
+            } else if ft.is_file() && copy_file(root, &s, &d, overwrite)? {
+                copied += 1;
+            }
+        }
+    }
+    Ok(copied)
+}
 
 /// The registry part of a game's install script as `.reg` text, or `None`
 /// if there's no script or nothing to apply. `{app}` becomes the game folder
 /// as Wine sees it (`Z:\…`).
 pub fn registry_file(dir: &Path, id: u64) -> Option<String> {
-    let path = dir.join(format!("goggame-{id}.script"));
-    if std::fs::metadata(&path).ok()?.len() > MAX_SCRIPT {
-        return None;
-    }
-    let script: Script = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let script = load(dir, id)?;
     let app = wine_path(dir)?;
     let mut out = String::from("Windows Registry Editor Version 5.00\r\n");
     let mut any = false;
@@ -208,6 +361,60 @@ pub fn utf16_bytes(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn support_script(actions: &str) -> String {
+        format!(r#"{{"actions":[{actions}]}}"#)
+    }
+
+    fn support_action(args: &str) -> String {
+        format!(r#"{{"install":{{"action":"supportData","arguments":{args}}}}}"#)
+    }
+
+    #[test]
+    fn support_data_copies_into_the_game_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("__support/app/sub")).unwrap();
+        std::fs::write(dir.join("__support/app/game.conf"), b"conf").unwrap();
+        std::fs::write(dir.join("__support/app/sub/x.txt"), b"x").unwrap();
+        let script = support_script(&[
+            support_action(r#"{"overwrite":true,"source":"{supportDir}/app","target":"{app}","type":"folder"}"#),
+            support_action(r#"{"target":"{app}/cloud_saves","type":"folder"}"#),
+        ].join(","));
+        std::fs::write(dir.join("goggame-1.script"), script).unwrap();
+        assert_eq!(apply_support_data(dir, 1).unwrap(), 2);
+        assert_eq!(std::fs::read(dir.join("game.conf")).unwrap(), b"conf");
+        assert_eq!(std::fs::read(dir.join("sub/x.txt")).unwrap(), b"x");
+        assert!(dir.join("cloud_saves").is_dir());
+    }
+
+    #[test]
+    fn support_data_stays_inside_and_skips_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("game");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(dir.join("__support/app")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(dir.join("__support/app/a.conf"), b"a").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hostname", dir.join("__support/app/link")).unwrap();
+            // A symlinked folder in the game must not be written through.
+            std::os::unix::fs::symlink(&outside, dir.join("escape")).unwrap();
+        }
+        let script = support_script(&[
+            support_action(r#"{"overwrite":true,"source":"{supportDir}/app","target":"{app}","type":"folder"}"#),
+            support_action(r#"{"source":"{supportDir}/app","target":"{app}/escape","type":"folder"}"#),
+            support_action(r#"{"source":"{supportDir}/../../outside","target":"{app}","type":"folder"}"#),
+            support_action(r#"{"source":"{supportDir}/app","target":"{app}/../outside","type":"folder"}"#),
+            support_action(r#"{"source":"{supportDir}/app","target":"C:/Windows","type":"folder"}"#),
+        ].join(","));
+        std::fs::write(dir.join("goggame-1.script"), script).unwrap();
+        assert_eq!(apply_support_data(&dir, 1).unwrap(), 1);
+        assert!(dir.join("a.conf").is_file());
+        assert!(std::fs::symlink_metadata(dir.join("link")).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
 
     #[test]
     fn diablo_style_script() {

@@ -141,6 +141,61 @@ modules:
         url: https://github.com/libsdl-org/sdl12-compat/releases/download/release-1.2.78/sdl12-compat-1.2.78.tar.gz
         sha256: bdc5277cf3a8ae18c7493a7d4d0867c53439a9e5a661133dcf1f2eb0b9ddca4d
 
+  - name: flac13
+    # libFLAC.so.8 (the runtime has .so.14), for SDL_sound in GOG's DOSBox
+    # builds, e.g. Cannon Fodder. 1.3.4 is the last release with this soname
+    # (includes the CVE-2020-0499 fix). Library only.
+    config-opts:
+      - --disable-static
+      - --disable-cpplibs
+      - --disable-xmms-plugin
+      - --disable-doxygen-docs
+      - --disable-examples
+      - --disable-thorough-tests
+    cleanup:
+      - /bin
+      - /share/doc
+      - /share/aclocal
+    sources:
+      - type: archive
+        url: https://downloads.xiph.org/releases/flac/flac-1.3.4.tar.xz
+        sha256: 8ff0607e75a322dd7cd6ec48f4f225471404ae2730d0ea945127b1355155e737
+
+  - name: libcaca
+    # libcaca.so.0, linked by the SDL 1.2 GOG bundles with its DOSBox builds.
+    # Only needs to load: SDL uses it only if SDL_VIDEODRIVER=caca. Library
+    # only, no drivers or bindings; its tools (src/) don't build with
+    # current GCC and aren't needed, so only caca/ is built.
+    make-args:
+      - -C
+      - caca
+    make-install-args:
+      - -C
+      - caca
+    config-opts:
+      - --disable-static
+      - --disable-doc
+      - --disable-cxx
+      - --disable-python
+      - --disable-ruby
+      - --disable-java
+      - --disable-csharp
+      - --disable-ncurses
+      - --disable-slang
+      - --disable-x11
+      - --disable-gl
+      - --disable-imlib2
+      - --disable-network
+      - --disable-vga
+      - --disable-plugins
+    cleanup:
+      - /bin
+      - /share/man
+    sources:
+      - type: archive
+        url: https://github.com/cacalabs/libcaca/releases/download/v0.99.beta20/libcaca-0.99.beta20.tar.bz2
+        sha256: ff9aa641af180a59acedc7fc9e663543fb397ff758b5122093158fd628125ac1
+
   - name: glu
     # libGLU.so.1, for older OpenGL games.
     buildsystem: meson
@@ -215,6 +270,144 @@ modules:
       - type: archive
         url: https://github.com/diasurgical/devilutionX/releases/download/1.5.5/devilutionx-src-fully-vendored.tar.xz
         sha256: f42379cdf098a351a2020d9e6de1840c76e09113c792f73c6df34dec26818b04
+
+  # DOSBox Staging: plays GOG's DOS games in place of the DOSBox 0.74 they
+  # bundle (SDL 1.2: garbled 'overlay' output, no reliable fullscreen, lag).
+  # Goggles starts it with GOG's own .conf files plus its own settings, see
+  # launch.rs. Hashes match Flathub's io.github.dosbox-staging.
+  - name: sdl2-image
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DSDL2IMAGE_SAMPLES=OFF
+      - -DSDL2IMAGE_TESTS=OFF
+      - -DSDL2IMAGE_VENDORED=OFF
+      - -DSDL2IMAGE_BACKEND_STB=ON
+      - -DSDL2IMAGE_AVIF=OFF
+      - -DSDL2IMAGE_JXL=OFF
+      - -DSDL2IMAGE_TIF=OFF
+      - -DSDL2IMAGE_WEBP=OFF
+    sources:
+      - type: archive
+        url: https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.12/SDL2_image-2.8.12.tar.gz
+        sha256: 393f5efb50536ec13ca4f4affb69cc9966d3c3f969e6c5e701faddf9f9785381
+
+  - name: iir1
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DIIR1_BUILD_TESTING=OFF
+      - -DIIR1_BUILD_DEMO=OFF
+    sources:
+      - type: archive
+        url: https://github.com/berndporr/iir1/archive/refs/tags/1.11.1.tar.gz
+        sha256: ee3ffd1c8b7d406cd5610d537a9e033d93e00f5db208ea0341f0dbd0472e486a
+
+  - name: asio
+    # Header-only; needed to build DOSBox Staging, not shipped.
+    buildsystem: simple
+    build-commands:
+      - cp -a include/. /app/include/
+    sources:
+      - type: archive
+        url: https://downloads.sourceforge.net/project/asio/asio/1.38.2%20%28Stable%29/asio-1.38.2.tar.gz
+        sha256: 4893ad026013d1f64bf111c606e6abd857bb953823a4744e449969f1063fd9ce
+
+  # Its CMake build requires FluidSynth and MT-32 emulation (0.83's Meson
+  # build is broken), so both are built as bare libraries: no audio drivers
+  # (DOSBox does its own output), no tools.
+  - name: mt32emu
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -Dmunt_WITH_MT32EMU_SMF2WAV=FALSE
+      - -Dmunt_WITH_MT32EMU_QT=FALSE
+      - -Dlibmt32emu_WITH_VERSION_TAGGING=TRUE
+      - -Dlibmt32emu_WITH_SYMBOL_VERSIONING=TRUE
+    sources:
+      - type: archive
+        url: https://github.com/munt/munt/archive/libmt32emu_2_8_6.tar.gz
+        sha256: 9d351ccc4671027bdaf62ddc08aafdec8971ecb61835d9324bce949916cb0775
+
+  - name: fluidsynth
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -Denable-alsa=OFF
+      - -Denable-aufile=OFF
+      - -Denable-dbus=OFF
+      - -Denable-jack=OFF
+      - -Denable-ladspa=OFF
+      - -Denable-libinstpatch=OFF
+      - -Denable-libsndfile=OFF
+      - -Denable-midishare=OFF
+      - -Denable-network=OFF
+      - -Denable-oss=OFF
+      - -Denable-sdl3=OFF
+      - -Denable-pulseaudio=OFF
+      - -Denable-pipewire=OFF
+      - -Denable-readline=OFF
+      - -Denable-openmp=OFF
+      - -Denable-systemd=OFF
+    cleanup:
+      - /bin
+      - /share/man
+    sources:
+      - type: archive
+        url: https://github.com/FluidSynth/fluidsynth/archive/v2.5.7.tar.gz
+        sha256: ce27840221ab00dd59bf27e85ecbba480c6c2a7c9fbec4243658f68f59c07f4a
+      # Header-only math library the release tarball leaves out.
+      - type: git
+        url: https://github.com/kthohr/gcem.git
+        commit: 012ae73c6d0a2cb09ffe86475f5c6fba3926e200
+        dest: gcem
+
+  - name: zlib-ng
+    # Native zlib-ng API (the runtime only has the zlib-compatible build),
+    # for DOSBox's ZMBV capture codec.
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DZLIB_ENABLE_TESTS=OFF
+      - -DZLIBNG_ENABLE_TESTS=OFF
+      - -DWITH_GTEST=OFF
+      - -DZLIB_COMPAT=OFF
+    sources:
+      - type: archive
+        url: https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
+        sha256: f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1
+
+  - name: dosbox-staging
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DOPT_TESTS=OFF
+      - -DUSE_SYSTEM_LIBS=ON
+    post-install:
+      # It looks for shaders etc. directly in share/dosbox-staging, but the
+      # 0.83 CMake install puts them one level lower (as Flathub notes too).
+      - cp -a /app/share/dosbox-staging/resources/. /app/share/dosbox-staging/
+      - rm -rf /app/share/dosbox-staging/resources
+      - find /app/share/dosbox-staging -name meson.build -delete
+    cleanup:
+      - /share/applications
+      - /share/icons
+      - /share/metainfo
+      - /share/man
+    sources:
+      - type: archive
+        url: https://github.com/dosbox-staging/dosbox-staging/archive/refs/tags/v0.83.1.tar.gz
+        sha256: 14c3703369e56125a425aea8ebb1a425823df58f9769f3e48b1b8ebbf2c6cf09
+      # From Flathub's io.github.dosbox-staging: link SDL2 into the common
+      # library so its headers are found.
+      - type: patch
+        path: dosbox-staging-fix-sdl2-includes.patch
 
   - name: goggles
     buildsystem: simple
