@@ -19,22 +19,34 @@ pub fn flatpak_id() -> Option<String> {
 /// Split `/run/user/<uid>/doc/<doc-id>/<rest…>` into the doc id and the rest.
 fn document_path(path: &Path) -> Option<(String, PathBuf)> {
     let mut parts = path.components();
-    let want = [Component::RootDir, Component::Normal("run".as_ref()), Component::Normal("user".as_ref())];
+    let want = [
+        Component::RootDir,
+        Component::Normal("run".as_ref()),
+        Component::Normal("user".as_ref()),
+    ];
     for w in want {
         if parts.next()? != w {
             return None;
         }
     }
-    let Component::Normal(uid) = parts.next()? else { return None };
+    let Component::Normal(uid) = parts.next()? else {
+        return None;
+    };
     if !uid.to_str()?.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     if parts.next()? != Component::Normal("doc".as_ref()) {
         return None;
     }
-    let Component::Normal(id) = parts.next()? else { return None };
+    let Component::Normal(id) = parts.next()? else {
+        return None;
+    };
     let id = id.to_str()?;
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
         return None;
     }
     // A directory export appears as <doc-id>/<dir name>; the host path the
@@ -42,7 +54,10 @@ fn document_path(path: &Path) -> Option<(String, PathBuf)> {
     let mut rest = parts;
     rest.next()?;
     let rest: PathBuf = rest.collect();
-    if rest.components().any(|c| !matches!(c, Component::Normal(_))) {
+    if rest
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
         return None;
     }
     Some((id.to_owned(), rest))
@@ -72,7 +87,9 @@ async fn host_path(doc_id: &str) -> zbus::Result<Option<PathBuf>> {
 /// document-portal path this is the path itself. Otherwise the real folder
 /// if the sandbox can reach it, or an error saying how to allow it.
 pub async fn resolve_picked_dir(picked: PathBuf) -> Result<PathBuf, String> {
-    let Some((doc_id, rest)) = document_path(&picked) else { return Ok(picked) };
+    let Some((doc_id, rest)) = document_path(&picked) else {
+        return Ok(picked);
+    };
     let host = match host_path(&doc_id).await {
         Ok(Some(h)) if h.is_absolute() => h.join(rest),
         Ok(_) | Err(_) => {
@@ -97,8 +114,14 @@ mod tests {
     #[test]
     fn recognises_document_paths() {
         let p = |s: &str| document_path(Path::new(s));
-        assert_eq!(p("/run/user/1000/doc/9QykdAg074WCxF6o66ISNQ/GOG"), Some(("9QykdAg074WCxF6o66ISNQ".into(), PathBuf::new())));
-        assert_eq!(p("/run/user/1000/doc/abc/GOG/sub"), Some(("abc".into(), PathBuf::from("sub"))));
+        assert_eq!(
+            p("/run/user/1000/doc/9QykdAg074WCxF6o66ISNQ/GOG"),
+            Some(("9QykdAg074WCxF6o66ISNQ".into(), PathBuf::new()))
+        );
+        assert_eq!(
+            p("/run/user/1000/doc/abc/GOG/sub"),
+            Some(("abc".into(), PathBuf::from("sub")))
+        );
         assert_eq!(p("/run/media/me/SSD2/GOG"), None);
         assert_eq!(p("/run/user/1000/doc/abc"), None);
         assert_eq!(p("/run/user/x/doc/abc/GOG"), None);

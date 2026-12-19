@@ -54,7 +54,12 @@ Other channels:
 - [ ] AUR `PKGBUILD` (depends: `webkit2gtk-4.1`; optdepends: `innoextract`, `umu-launcher`, `wine`)
 - [ ] `.deb` (cargo-deb) and `.rpm` (cargo-generate-rpm), built on the **oldest**
       supported distro (e.g. Ubuntu 22.04 container) so the C library version works everywhere
-- [ ] GitHub Actions: test + clippy on push; build Flatpak/packages on tags; attach to Releases
+- [x] GitHub Actions CI (2026-12-19): fmt, clippy (-D warnings), tests, release build, cargo-deny
+      (advisories/licenses/sources; policy in deny.toml), weekly re-check; actions pinned by SHA.
+      Dependabot (weekly, grouped). SECURITY.md (user must enable private vulnerability reporting)
+- [ ] Release workflow on tags: build Flatpak bundle / AppImage, attach to GitHub Releases
+- [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
+      unmaintained only, ignored in deny.toml)
 
 Housekeeping:
 - [ ] Font Awesome attribution in the About/README (CC BY 4.0) is in place; keep it in packages

@@ -329,9 +329,15 @@ mod tests {
     #[test]
     fn content_range_parsing() {
         let mut h = reqwest::header::HeaderMap::new();
-        h.insert(reqwest::header::CONTENT_RANGE, "bytes 100-1029701999/1029702000".parse().unwrap());
+        h.insert(
+            reqwest::header::CONTENT_RANGE,
+            "bytes 100-1029701999/1029702000".parse().unwrap(),
+        );
         assert_eq!(content_range_total(&h), Some(1029702000));
-        h.insert(reqwest::header::CONTENT_RANGE, "bytes 0-9/*".parse().unwrap());
+        h.insert(
+            reqwest::header::CONTENT_RANGE,
+            "bytes 0-9/*".parse().unwrap(),
+        );
         assert_eq!(content_range_total(&h), None);
     }
 }

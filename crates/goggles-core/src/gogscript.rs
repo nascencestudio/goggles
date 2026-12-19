@@ -67,11 +67,15 @@ pub fn registry_file(dir: &Path, id: u64) -> Option<String> {
     let mut out = String::from("Windows Registry Editor Version 5.00\r\n");
     let mut any = false;
     for action in &script.actions {
-        let Some(install) = &action.install else { continue };
+        let Some(install) = &action.install else {
+            continue;
+        };
         if install.action.as_deref() != Some("setRegistry") {
             continue;
         }
-        let Some(args) = &install.arguments else { continue };
+        let Some(args) = &install.arguments else {
+            continue;
+        };
         for key in keys(args) {
             out.push_str(&format!("\r\n[{key}]\r\n"));
             if let Some(line) = value_line(args, &app) {
@@ -92,17 +96,24 @@ fn keys(args: &RegArgs) -> Vec<String> {
         Some("HKLM") => "HKEY_LOCAL_MACHINE",
         _ => return Vec::new(),
     };
-    let Some(subkey) = args.subkey.as_deref() else { return Vec::new() };
+    let Some(subkey) = args.subkey.as_deref() else {
+        return Vec::new();
+    };
     let parts: Vec<&str> = subkey.split('\\').collect();
     let safe = parts.len() >= 2
         && parts[0].eq_ignore_ascii_case("Software")
-        && parts.iter().all(|p| !p.is_empty() && p.len() <= 255 && !p.contains(['[', ']', '\r', '\n', '"']));
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 255 && !p.contains(['[', ']', '\r', '\n', '"']));
     if !safe {
         return Vec::new();
     }
     let mut keys = vec![format!("{root}\\{subkey}")];
     if root == "HKEY_LOCAL_MACHINE" && !parts[1].eq_ignore_ascii_case("Wow6432Node") {
-        keys.push(format!("{root}\\Software\\Wow6432Node\\{}", parts[1..].join("\\")));
+        keys.push(format!(
+            "{root}\\Software\\Wow6432Node\\{}",
+            parts[1..].join("\\")
+        ));
     }
     keys
 }
@@ -221,7 +232,9 @@ mod tests {
         assert!(reg.contains(&format!(
             "[HKEY_LOCAL_MACHINE\\Software\\Blizzard Entertainment\\Archives]\r\n\"DiabloInstall\"=\"{app}\""
         )));
-        assert!(reg.contains("[HKEY_LOCAL_MACHINE\\Software\\Wow6432Node\\Blizzard Entertainment\\Archives]"));
+        assert!(reg.contains(
+            "[HKEY_LOCAL_MACHINE\\Software\\Wow6432Node\\Blizzard Entertainment\\Archives]"
+        ));
         assert!(reg.contains("\"Gamma Correction\"=dword:00000064"));
         assert!(reg.contains("[HKEY_CURRENT_USER\\Software\\Battle.net\\D1]\r\n"));
         assert!(reg.contains("\"Path\"=hex:64,00,70,00"));

@@ -115,13 +115,26 @@ async fn token_request(http: &reqwest::Client, params: &[(&str, &str)]) -> Resul
             error_description: String,
         }
         let body: OAuthError = resp.json().await.unwrap_or_default();
-        let is_refresh = params.iter().any(|(k, v)| *k == "grant_type" && *v == "refresh_token");
+        let is_refresh = params
+            .iter()
+            .any(|(k, v)| *k == "grant_type" && *v == "refresh_token");
         if is_refresh && body.error == "invalid_grant" {
             return Err(Error::AuthExpired);
         }
-        let detail = if body.error_description.is_empty() { body.error } else { body.error_description };
-        let detail: String = detail.chars().filter(|c| !c.is_control()).take(200).collect();
-        return Err(Error::Api(format!("GOG rejected the sign-in ({}): {detail}", status.as_u16())));
+        let detail = if body.error_description.is_empty() {
+            body.error
+        } else {
+            body.error_description
+        };
+        let detail: String = detail
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect();
+        return Err(Error::Api(format!(
+            "GOG rejected the sign-in ({}): {detail}",
+            status.as_u16()
+        )));
     }
     if !status.is_success() {
         return Err(Error::Status(status.as_u16()));

@@ -1,0 +1,93 @@
+# Checks on every push and pull request: formatting, lints, tests, and the
+# dependency policy (RustSec advisories, licenses, sources) in deny.toml.
+#
+# Hardening: read-only token, no secrets used, no pull_request_target,
+# third-party code pinned by commit SHA or checksum.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Advisories are published all the time; check even without new commits.
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # goggles-login links WebKitGTK; everything else needs only a C compiler.
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustc --version
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: "Release build, as shipped (LTO, overflow checks)"
+        run: cargo build --workspace --release --locked
+
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-deny (checksum-pinned)
+        env:
+          VERSION: 0.22.3
+          SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name="cargo-deny-${VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL -o deny.tar.gz \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${VERSION}/${name}.tar.gz"
+          echo "${SHA256}  deny.tar.gz" | sha256sum -c -
+          tar -xzf deny.tar.gz
+          install -m755 "${name}/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+
+      # Advisories (RustSec), licenses, banned/duplicate crates, sources.
+      - name: cargo deny
+        run: cargo deny --locked check

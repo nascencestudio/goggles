@@ -252,7 +252,46 @@ pub async fn extract_windows_installer(
         }
         let _ = std::fs::remove_dir_all(&app);
     }
+    sanitize_tree(target)?;
     Ok(())
+}
+
+/// After an external unpacker (innoextract) ran: remove any symlink (Inno
+/// Setup installers have none, so one is never legitimate) and clear
+/// setuid/setgid/sticky and group/world-write bits. Walks without following
+/// links. Returns how many symlinks were removed.
+fn sanitize_tree(root: &Path) -> Result<usize> {
+    let mut removed = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                tracing::warn!(
+                    "removing symlink {} from unpacked installer",
+                    path.display()
+                );
+                std::fs::remove_file(&path)?;
+                removed += 1;
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = entry.metadata()?.permissions().mode();
+                let safe = mode & 0o755 | if ft.is_dir() { 0o700 } else { 0o600 };
+                if mode & 0o7777 != safe {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(safe))?;
+                }
+            }
+            if ft.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// Move a finished staging directory to its final home under `root`,
@@ -307,6 +346,32 @@ pub fn dir_size(dir: &Path) -> u64 {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(unix)]
+    #[test]
+    fn sanitize_removes_symlinks_and_risky_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/game.exe"), b"x").unwrap();
+        std::fs::set_permissions(
+            root.join("sub/game.exe"),
+            std::fs::Permissions::from_mode(0o6777),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.join("sub/evil")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("up")).unwrap();
+        assert_eq!(sanitize_tree(root).unwrap(), 2);
+        assert!(std::fs::symlink_metadata(root.join("sub/evil")).is_err());
+        assert!(std::fs::symlink_metadata(root.join("up")).is_err());
+        let mode = std::fs::metadata(root.join("sub/game.exe"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o755);
+    }
 
     fn build_fake_installer(
         dir: &Path,

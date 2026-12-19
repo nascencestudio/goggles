@@ -69,16 +69,27 @@ pub fn install(ctx: &egui::Context) {
     use egui::epaint::text::{FontData, FontDefinitions, FontTweak};
     use std::sync::Arc;
 
-    let tweak = FontTweak { scale: 0.92, y_offset_factor: 0.04, ..Default::default() };
+    let tweak = FontTweak {
+        scale: 0.92,
+        y_offset_factor: 0.04,
+        ..Default::default()
+    };
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "fa-solid".into(),
-        Arc::new(FontData::from_static(include_bytes!("../assets/fonts/fa-solid-900.ttf")).tweak(tweak.clone())),
+        Arc::new(
+            FontData::from_static(include_bytes!("../assets/fonts/fa-solid-900.ttf"))
+                .tweak(tweak.clone()),
+        ),
     );
     fonts.font_data.insert(
         "fa-brands".into(),
-        Arc::new(FontData::from_static(include_bytes!("../assets/fonts/fa-brands-400.ttf")).tweak(tweak)),
+        Arc::new(
+            FontData::from_static(include_bytes!("../assets/fonts/fa-brands-400.ttf")).tweak(tweak),
+        ),
     );
-    fonts.families.insert(family(), vec!["fa-solid".into(), "fa-brands".into()]);
+    fonts
+        .families
+        .insert(family(), vec!["fa-solid".into(), "fa-brands".into()]);
     ctx.set_fonts(fonts);
 }

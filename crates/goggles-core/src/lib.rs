@@ -123,7 +123,10 @@ pub struct GameOptions {
 
 impl Default for GameOptions {
     fn default() -> Self {
-        GameOptions { wined3d: false, bundled_wrappers: true }
+        GameOptions {
+            wined3d: false,
+            bundled_wrappers: true,
+        }
     }
 }
 
@@ -313,7 +316,11 @@ impl Goggles {
         };
         fsutil::save_json(&self.paths.library_file(), &cache)?;
         self.sync_installed(|g| {
-            let image = cache.games.iter().find(|p| p.id == g.id).map(|p| &p.image)?;
+            let image = cache
+                .games
+                .iter()
+                .find(|p| p.id == g.id)
+                .map(|p| &p.image)?;
             (!image.is_empty() && *image != g.image).then(|| g.image = image.clone())
         })?;
         *write(&self.library) = cache;
@@ -342,7 +349,13 @@ impl Goggles {
             .find(|p| p.id == id)
             .map(|p| p.image.clone())
             .filter(|i| !i.is_empty())
-            .or_else(|| lock(&self.installed).games.get(&id).map(|g| g.image.clone()).filter(|i| !i.is_empty()))
+            .or_else(|| {
+                lock(&self.installed)
+                    .games
+                    .get(&id)
+                    .map(|g| g.image.clone())
+                    .filter(|i| !i.is_empty())
+            })
             .ok_or_else(|| Error::NotFound("cover".into()))?;
         self.covers.get(&image).await
     }
@@ -427,10 +440,14 @@ impl Goggles {
         // Some products only have untranslated placeholder keys in GOG's
         // store API; GamesDB (what GOG Galaxy uses) has the real text.
         let description = if description.is_empty() {
-            self.api.gamesdb_summary(id).await.unwrap_or_else(|e| {
-                tracing::warn!("GamesDB summary for {id} unavailable: {e}");
-                None
-            }).unwrap_or_default()
+            self.api
+                .gamesdb_summary(id)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("GamesDB summary for {id} unavailable: {e}");
+                    None
+                })
+                .unwrap_or_default()
         } else {
             description
         };
@@ -738,7 +755,9 @@ impl Goggles {
     /// Other ways to start an installed Windows game (see
     /// [`launch::windows_tasks`]). Empty for Linux games or on any error.
     pub fn play_tasks(&self, id: u64) -> Vec<launch::PlayTaskInfo> {
-        let Some(record) = lock(&self.installed).games.get(&id).cloned() else { return Vec::new() };
+        let Some(record) = lock(&self.installed).games.get(&id).cloned() else {
+            return Vec::new();
+        };
         if record.os == "linux" {
             return Vec::new();
         }
@@ -789,7 +808,14 @@ impl Goggles {
         let prefix = self.paths.prefixes_dir().join(id.to_string());
         let log = self.paths.logs_dir().join(format!("{id}.log"));
         let log_file = std::fs::File::create(&log)?;
-        let mut game_cmd = launch::command(&spec, id, runner.as_ref(), &prefix, &log_file, record.options)?;
+        let mut game_cmd = launch::command(
+            &spec,
+            id,
+            runner.as_ref(),
+            &prefix,
+            &log_file,
+            record.options,
+        )?;
         let umu = runner.as_ref().is_some_and(|r| r.is_umu);
 
         // GOG's install-script registry values (where the game finds its
@@ -805,7 +831,10 @@ impl Goggles {
             if !marker.exists() {
                 let reg_path = prefix.join("goggles-gog-script.reg");
                 std::fs::write(&reg_path, gogscript::utf16_bytes(&text))?;
-                registry = Some((launch::regedit_command(id, r, &prefix, &reg_path, &log_file)?, marker));
+                registry = Some((
+                    launch::regedit_command(id, r, &prefix, &reg_path, &log_file)?,
+                    marker,
+                ));
             }
         }
 
@@ -824,13 +853,26 @@ impl Goggles {
                 let mut reg_started = None;
                 match cmd.spawn() {
                     Ok(mut child) => {
-                        let e = this.supervise(id, &mut child, &mut kill_rx, &log, umu, launched, &mut note, &mut reg_started).await;
+                        let e = this
+                            .supervise(
+                                id,
+                                &mut child,
+                                &mut kill_rx,
+                                &log,
+                                umu,
+                                launched,
+                                &mut note,
+                                &mut reg_started,
+                            )
+                            .await;
                         match e {
                             Ended::Killed => go = false,
                             Ended::Exited(Some(st)) if st.success() => {
                                 let _ = std::fs::write(&marker, b"");
                             }
-                            Ended::Exited(st) => tracing::warn!("game {id}: registry import failed ({st:?})"),
+                            Ended::Exited(st) => {
+                                tracing::warn!("game {id}: registry import failed ({st:?})")
+                            }
                         }
                     }
                     Err(e) => tracing::warn!("game {id}: registry import didn't start: {e}"),
@@ -842,12 +884,24 @@ impl Goggles {
                         // umu may first spend minutes downloading Proton; the
                         // game only counts as started once umu hands over to it.
                         started = (!umu).then_some(Instant::now());
-                        ended = this.supervise(id, &mut child, &mut kill_rx, &log, umu, launched, &mut note, &mut started).await;
+                        ended = this
+                            .supervise(
+                                id,
+                                &mut child,
+                                &mut kill_rx,
+                                &log,
+                                umu,
+                                launched,
+                                &mut note,
+                                &mut started,
+                            )
+                            .await;
                     }
                     Err(e) => {
                         lock(&this.running).remove(&id);
                         this.events.game_state(id, false);
-                        this.events.game_failed(id, format!("it couldn't be started ({e})"));
+                        this.events
+                            .game_failed(id, format!("it couldn't be started ({e})"));
                         return;
                     }
                 }
@@ -862,10 +916,14 @@ impl Goggles {
             if let Some(s) = status {
                 tracing::info!("game {id} exited: {s}");
             }
-            let quick = started.is_some_and(|t| t.elapsed() < QUICK_EXIT) || (umu && started.is_none() && status.is_some());
+            let quick = started.is_some_and(|t| t.elapsed() < QUICK_EXIT)
+                || (umu && started.is_none() && status.is_some());
             if quick {
                 let log = log.clone();
-                if let Ok(reason) = tokio::task::spawn_blocking(move || launch::quick_exit_reason(&log, status)).await {
+                if let Ok(reason) =
+                    tokio::task::spawn_blocking(move || launch::quick_exit_reason(&log, status))
+                        .await
+                {
                     this.events.game_failed(id, reason);
                 }
             }
@@ -933,7 +991,10 @@ impl Goggles {
     pub fn set_game_options(&self, id: u64, options: GameOptions) -> Result<()> {
         {
             let mut db = lock(&self.installed);
-            let game = db.games.get_mut(&id).ok_or_else(|| Error::NotFound("installed game".into()))?;
+            let game = db
+                .games
+                .get_mut(&id)
+                .ok_or_else(|| Error::NotFound("installed game".into()))?;
             game.options = options;
             fsutil::save_json(&self.paths.installed_file(), &*db)?;
         }

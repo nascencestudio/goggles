@@ -36,11 +36,26 @@ pub fn apply(ctx: &egui::Context) {
 
         use egui::{FontFamily, FontId, TextStyle};
         style.text_styles = [
-            (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
-            (TextStyle::Body, FontId::new(crate::icons::BODY, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(crate::icons::BODY, FontFamily::Proportional)),
-            (TextStyle::Heading, FontId::new(20.0, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+            (
+                TextStyle::Small,
+                FontId::new(11.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Body,
+                FontId::new(crate::icons::BODY, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Button,
+                FontId::new(crate::icons::BODY, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Heading,
+                FontId::new(20.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(13.0, FontFamily::Monospace),
+            ),
         ]
         .into();
 
@@ -57,7 +72,11 @@ pub fn app_icon() -> egui::IconData {
     match image::load_from_memory(bytes) {
         Ok(img) => {
             let rgba = img.to_rgba8();
-            egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
+            egui::IconData {
+                width: rgba.width(),
+                height: rgba.height(),
+                rgba: rgba.into_raw(),
+            }
         }
         Err(_) => egui::IconData::default(),
     }

@@ -15,8 +15,8 @@ use egui::{
     StrokeKind, TextureHandle, TextureOptions, Vec2, vec2,
 };
 use goggles_core::{
-    Account, Capabilities, Events, GameDetails, GameView, Goggles, JobProgress, LibraryView,
-    Paths, Phase, Runner, Settings, SettingsPatch, auth, launch,
+    Account, Capabilities, Events, GameDetails, GameView, Goggles, JobProgress, LibraryView, Paths,
+    Phase, Runner, Settings, SettingsPatch, auth, launch,
 };
 
 use crate::clipboard_watch;
@@ -133,17 +133,25 @@ enum DetailState {
 enum Login {
     Idle,
     /// Sign-in in progress. `busy` while the code is being exchanged.
-    Waiting { mode: LoginMode, paste: String, busy: bool },
+    Waiting {
+        mode: LoginMode,
+        paste: String,
+        busy: bool,
+    },
 }
 
 enum LoginMode {
     /// `goggles-login` is open; dropping `_kill` closes it.
-    Window { _kill: tokio::sync::oneshot::Sender<()> },
+    Window {
+        _kill: tokio::sync::oneshot::Sender<()>,
+    },
     /// The user closed the sign-in window.
     WindowClosed,
     /// Sign-in in the user's own browser; `_watch` keeps the clipboard
     /// watcher alive for as long as this mode lasts.
-    Browser { _watch: Option<clipboard_watch::Watch> },
+    Browser {
+        _watch: Option<clipboard_watch::Watch>,
+    },
 }
 
 struct Toast {
@@ -194,9 +202,15 @@ fn s(e: impl std::fmt::Display) -> String {
 }
 
 impl GogglesApp {
-    pub fn new(ctx: egui::Context, paths: Paths) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn new(
+        ctx: egui::Context,
+        paths: Paths,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (tx, rx) = channel();
-        let events = Arc::new(UiEvents { tx: tx.clone(), ctx: ctx.clone() });
+        let events = Arc::new(UiEvents {
+            tx: tx.clone(),
+            ctx: ctx.clone(),
+        });
         let core = Goggles::new(paths, events).map_err(|e| e.to_string())?;
         let mut app = GogglesApp {
             settings: core.settings(),
@@ -252,7 +266,11 @@ impl GogglesApp {
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
         let secs = if error { 7 } else { 3 };
-        self.toasts.push(Toast { text: text.into(), error, until: Instant::now() + Duration::from_secs(secs) });
+        self.toasts.push(Toast {
+            text: text.into(),
+            error,
+            until: Instant::now() + Duration::from_secs(secs),
+        });
         if self.toasts.len() > 5 {
             self.toasts.remove(0);
         }
@@ -260,7 +278,12 @@ impl GogglesApp {
 
     fn set_library(&mut self, lib: LibraryView) {
         self.titles_lower = lib.games.iter().map(|g| g.title.to_lowercase()).collect();
-        self.index = lib.games.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
+        self.index = lib
+            .games
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.id, i))
+            .collect();
         self.games = lib.games;
     }
 
@@ -291,7 +314,10 @@ impl GogglesApp {
                         }
                         Phase::Failed => {
                             self.jobs.remove(&id);
-                            let t = self.game(id).map(|g| g.title.clone()).unwrap_or_else(|| "Install".into());
+                            let t = self
+                                .game(id)
+                                .map(|g| g.title.clone())
+                                .unwrap_or_else(|| "Install".into());
                             let why = job.message.unwrap_or_else(|| "unknown error".into());
                             self.toast(format!("{t} failed: {why}"), true);
                         }
@@ -317,7 +343,10 @@ impl GogglesApp {
                     }
                 },
                 Msg::GameFailed(id, reason) => {
-                    let title = self.game(id).map(|g| g.title.clone()).unwrap_or_else(|| "The game".into());
+                    let title = self
+                        .game(id)
+                        .map(|g| g.title.clone())
+                        .unwrap_or_else(|| "The game".into());
                     self.toast(format!("{title} closed right after starting"), true);
                     self.launch_failures.insert(id, reason);
                 }
@@ -355,9 +384,17 @@ impl GogglesApp {
                         self.refresh();
                     }
                     Err(e) => {
-                        let next = if matches!(self.login, Login::Waiting { mode: LoginMode::Browser { .. }, .. }) {
+                        let next = if matches!(
+                            self.login,
+                            Login::Waiting {
+                                mode: LoginMode::Browser { .. },
+                                ..
+                            }
+                        ) {
                             // Watch again, so the next copied address just works.
-                            LoginMode::Browser { _watch: self.watch_clipboard() }
+                            LoginMode::Browser {
+                                _watch: self.watch_clipboard(),
+                            }
                         } else {
                             LoginMode::WindowClosed
                         };
@@ -369,19 +406,36 @@ impl GogglesApp {
                     }
                 },
                 Msg::LoginUrl(url) => {
-                    if matches!(self.login, Login::Waiting { mode: LoginMode::Browser { .. }, busy: false, .. }) {
+                    if matches!(
+                        self.login,
+                        Login::Waiting {
+                            mode: LoginMode::Browser { .. },
+                            busy: false,
+                            ..
+                        }
+                    ) {
                         // Pull Goggles back in front of the browser.
                         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                         self.submit_login_url(url);
                     }
                 }
                 Msg::LoginWindowClosed => {
-                    if let Login::Waiting { mode: mode @ LoginMode::Window { .. }, .. } = &mut self.login {
+                    if let Login::Waiting {
+                        mode: mode @ LoginMode::Window { .. },
+                        ..
+                    } = &mut self.login
+                    {
                         *mode = LoginMode::WindowClosed;
                     }
                 }
                 Msg::LoginWindowUnavailable(e) => {
-                    if matches!(self.login, Login::Waiting { mode: LoginMode::Window { .. }, .. }) {
+                    if matches!(
+                        self.login,
+                        Login::Waiting {
+                            mode: LoginMode::Window { .. },
+                            ..
+                        }
+                    ) {
                         tracing::info!("sign-in window unavailable ({e}); using the browser");
                         self.login_in_browser();
                     }
@@ -401,7 +455,11 @@ impl GogglesApp {
                 Msg::Cover(id, img) => {
                     let c = match img {
                         Some(img) => Cover::Ready(
-                            self.ctx.load_texture(format!("cover-{id}"), img, TextureOptions::LINEAR),
+                            self.ctx.load_texture(
+                                format!("cover-{id}"),
+                                img,
+                                TextureOptions::LINEAR,
+                            ),
                             self.frame_no,
                         ),
                         None => Cover::Missing,
@@ -425,9 +483,14 @@ impl GogglesApp {
                 Action::Select(id) => {
                     self.selected = Some(id);
                     // Signed out, installed games still get their saved description.
-                    if !matches!(self.details.get(&id), Some(DetailState::Ready(_) | DetailState::Loading)) {
+                    if !matches!(
+                        self.details.get(&id),
+                        Some(DetailState::Ready(_) | DetailState::Loading)
+                    ) {
                         self.details.insert(id, DetailState::Loading);
-                        self.spawn(move |core| async move { Msg::Details(id, core.details(id).await.map_err(s)) });
+                        self.spawn(move |core| async move {
+                            Msg::Details(id, core.details(id).await.map_err(s))
+                        });
                     }
                 }
                 Action::CloseDetails => self.selected = None,
@@ -437,7 +500,9 @@ impl GogglesApp {
                     }
                 }
                 Action::Cancel(id) => self.core.cancel(id),
-                Action::ArmUninstall(id) => self.uninstall_armed = Some((id, Instant::now() + Duration::from_secs(3))),
+                Action::ArmUninstall(id) => {
+                    self.uninstall_armed = Some((id, Instant::now() + Duration::from_secs(3)))
+                }
                 Action::Uninstall(id) => {
                     self.uninstall_armed = None;
                     let title = self.game(id).map(|g| g.title.clone()).unwrap_or_default();
@@ -511,7 +576,8 @@ impl GogglesApp {
                     let current = self.settings.install_root.clone();
                     self.spawn(move |core| async move {
                         let picked = tokio::task::spawn_blocking(move || {
-                            let mut d = rfd::FileDialog::new().set_title("Choose where games are installed");
+                            let mut d = rfd::FileDialog::new()
+                                .set_title("Choose where games are installed");
                             if current.is_dir() {
                                 d = d.set_directory(&current);
                             }
@@ -536,7 +602,13 @@ impl GogglesApp {
     /// Sign-in: GOG's page in the `goggles-login` window, which catches the
     /// redirect itself. Without it, falls back to the user's browser.
     fn start_login(&mut self) {
-        if matches!(self.login, Login::Waiting { mode: LoginMode::Window { .. } | LoginMode::Browser { .. }, .. }) {
+        if matches!(
+            self.login,
+            Login::Waiting {
+                mode: LoginMode::Window { .. } | LoginMode::Browser { .. },
+                ..
+            }
+        ) {
             return;
         }
         let Some(exe) = login_window_exe() else {
@@ -544,7 +616,11 @@ impl GogglesApp {
             return;
         };
         let (kill_tx, kill_rx) = tokio::sync::oneshot::channel();
-        self.login = Login::Waiting { mode: LoginMode::Window { _kill: kill_tx }, paste: String::new(), busy: false };
+        self.login = Login::Waiting {
+            mode: LoginMode::Window { _kill: kill_tx },
+            paste: String::new(),
+            busy: false,
+        };
         self.spawn(move |core| async move {
             match run_login_window(exe, kill_rx).await {
                 Ok(Some(url)) => Msg::LoginDone(login_from_url(&core, &url).await),
@@ -558,12 +634,26 @@ impl GogglesApp {
     /// address to show up on the clipboard (or be pasted).
     fn login_in_browser(&mut self) {
         // Already in browser mode: the watcher keeps running; just reopen the page.
-        if !matches!(self.login, Login::Waiting { mode: LoginMode::Browser { .. }, .. }) {
-            let mode = LoginMode::Browser { _watch: self.watch_clipboard() };
+        if !matches!(
+            self.login,
+            Login::Waiting {
+                mode: LoginMode::Browser { .. },
+                ..
+            }
+        ) {
+            let mode = LoginMode::Browser {
+                _watch: self.watch_clipboard(),
+            };
             match &mut self.login {
                 // Replacing `Window` drops its kill handle, closing the window.
                 Login::Waiting { mode: m, .. } => *m = mode,
-                Login::Idle => self.login = Login::Waiting { mode, paste: String::new(), busy: false },
+                Login::Idle => {
+                    self.login = Login::Waiting {
+                        mode,
+                        paste: String::new(),
+                        busy: false,
+                    }
+                }
             }
         }
         open_external(auth::login_url().as_str().as_ref(), &mut self.toasts);
@@ -579,7 +669,9 @@ impl GogglesApp {
     }
 
     fn submit_login_url(&mut self, text: String) {
-        let Login::Waiting { busy, .. } = &mut self.login else { return };
+        let Login::Waiting { busy, .. } = &mut self.login else {
+            return;
+        };
         if *busy {
             return;
         }
@@ -591,7 +683,11 @@ impl GogglesApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 10)))
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 10)),
+            )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     brand_mark(ui);
@@ -600,13 +696,25 @@ impl GogglesApp {
 
                     let search = egui::TextEdit::singleline(&mut self.query)
                         .id(egui::Id::unique("search"))
-                        .hint_text(ic::styled(ic::SEARCH, "Search library", ic::BODY, TEXT_FAINT))
+                        .hint_text(ic::styled(
+                            ic::SEARCH,
+                            "Search library",
+                            ic::BODY,
+                            TEXT_FAINT,
+                        ))
                         .desired_width(260.0);
                     ui.add(search).on_hover_text("Ctrl+F or /");
 
                     ui.add_space(8.0);
                     for (f, label) in [
-                        (Filter::All, egui::text::LayoutJob::simple_singleline("All".into(), FontId::proportional(ic::BODY), TEXT)),
+                        (
+                            Filter::All,
+                            egui::text::LayoutJob::simple_singleline(
+                                "All".into(),
+                                FontId::proportional(ic::BODY),
+                                TEXT,
+                            ),
+                        ),
                         (Filter::Installed, ic::label(ic::CHECK_CIRCLE, "Installed")),
                         (Filter::Linux, ic::label(ic::LINUX, "Linux")),
                         (Filter::Windows, ic::label(ic::WINDOWS, "Windows")),
@@ -619,7 +727,11 @@ impl GogglesApp {
                         // (Settings has its own button; they no longer overlap.)
                         match &self.account {
                             Some(a) => {
-                                let name = if a.username.is_empty() { "Account" } else { &a.username };
+                                let name = if a.username.is_empty() {
+                                    "Account"
+                                } else {
+                                    &a.username
+                                };
                                 let remembered = a.remembered;
                                 let mut account_label = ic::label(ic::USER, name);
                                 account_label.append(
@@ -634,7 +746,9 @@ impl GogglesApp {
                                 );
                                 ui.menu_button(account_label, |ui| {
                                     ui.set_min_width(220.0);
-                                    ui.label(RichText::new(format!("Signed in as {name}")).strong());
+                                    ui.label(
+                                        RichText::new(format!("Signed in as {name}")).strong(),
+                                    );
                                     let note = if remembered {
                                         "Session stored in your system keyring"
                                     } else {
@@ -654,13 +768,20 @@ impl GogglesApp {
                                 }
                             }
                         }
-                        if ui.button(ic::icon(ic::GEAR)).on_hover_text("Settings").clicked() {
+                        if ui
+                            .button(ic::icon(ic::GEAR))
+                            .on_hover_text("Settings")
+                            .clicked()
+                        {
                             self.actions.push(Action::ToggleSettings);
                         }
                         if self.refreshing {
                             ui.add(egui::Spinner::new());
                         } else if ui
-                            .add_enabled(self.account.is_some(), egui::Button::new(ic::icon(ic::REFRESH)))
+                            .add_enabled(
+                                self.account.is_some(),
+                                egui::Button::new(ic::icon(ic::REFRESH)),
+                            )
                             .on_hover_text("Refresh library (Ctrl+R)")
                             .clicked()
                         {
@@ -716,33 +837,44 @@ impl GogglesApp {
 
         let mut want_covers = Vec::new();
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, card_h, rows, |ui, range| {
-            for row in range {
-                ui.horizontal(|ui| {
-                    for col in 0..cols {
-                        let Some(&i) = visible.get(row * cols + col) else { break };
-                        let g = &self.games[i];
-                        let cover = match self.covers.get_mut(&g.id) {
-                            Some(Cover::Ready(tex, used)) => {
-                                *used = self.frame_no;
-                                Some(&*tex)
-                            }
-                            Some(_) => None,
-                            None => {
-                                if g.has_cover {
-                                    want_covers.push(g.id);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show_rows(ui, card_h, rows, |ui, range| {
+                for row in range {
+                    ui.horizontal(|ui| {
+                        for col in 0..cols {
+                            let Some(&i) = visible.get(row * cols + col) else {
+                                break;
+                            };
+                            let g = &self.games[i];
+                            let cover = match self.covers.get_mut(&g.id) {
+                                Some(Cover::Ready(tex, used)) => {
+                                    *used = self.frame_no;
+                                    Some(&*tex)
                                 }
-                                None
+                                Some(_) => None,
+                                None => {
+                                    if g.has_cover {
+                                        want_covers.push(g.id);
+                                    }
+                                    None
+                                }
+                            };
+                            let resp = game_card(
+                                ui,
+                                card_w,
+                                g,
+                                cover,
+                                self.jobs.get(&g.id),
+                                self.selected == Some(g.id),
+                            );
+                            if resp.clicked() {
+                                self.actions.push(Action::Select(g.id));
                             }
-                        };
-                        let resp = game_card(ui, card_w, g, cover, self.jobs.get(&g.id), self.selected == Some(g.id));
-                        if resp.clicked() {
-                            self.actions.push(Action::Select(g.id));
                         }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
         for id in want_covers {
             self.load_cover(id);
         }
@@ -755,7 +887,10 @@ impl GogglesApp {
         self.covers.insert(id, Cover::Loading);
         self.spawn(move |core| async move {
             let img = match core.cover(id).await {
-                Ok(bytes) => tokio::task::spawn_blocking(move || decode_cover(&bytes)).await.ok().flatten(),
+                Ok(bytes) => tokio::task::spawn_blocking(move || decode_cover(&bytes))
+                    .await
+                    .ok()
+                    .flatten(),
                 Err(_) => None,
             };
             Msg::Cover(id, img)
@@ -764,7 +899,11 @@ impl GogglesApp {
 
     /// Keep GPU memory bounded: drop the least recently drawn covers.
     fn evict_covers(&mut self) {
-        let ready = self.covers.values().filter(|c| matches!(c, Cover::Ready(..))).count();
+        let ready = self
+            .covers
+            .values()
+            .filter(|c| matches!(c, Cover::Ready(..)))
+            .count();
         if ready <= MAX_TEXTURES {
             return;
         }
@@ -819,11 +958,19 @@ impl GogglesApp {
             .default_size(400.0)
             .min_size(320.0)
             .max_size(620.0)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(16)))
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::same(16)),
+            )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(ic::icon(ic::XMARK)).on_hover_text("Close (Esc)").clicked() {
+                        if ui
+                            .button(ic::icon(ic::XMARK))
+                            .on_hover_text("Close (Esc)")
+                            .clicked()
+                        {
                             self.actions.push(Action::CloseDetails);
                         }
                     });
@@ -852,7 +999,11 @@ impl GogglesApp {
                     });
                 }
                 if let Some(inst) = &g.installed {
-                    let ver = inst.version.as_deref().map(|v| format!(" · v{v}")).unwrap_or_default();
+                    let ver = inst
+                        .version
+                        .as_deref()
+                        .map(|v| format!(" · v{v}"))
+                        .unwrap_or_default();
                     ui.label(ic::styled(
                         ic::CHECK_CIRCLE,
                         &format!("Installed · {}{ver}", fmt_bytes(inst.size)),
@@ -869,9 +1020,11 @@ impl GogglesApp {
                 {
                     ui.add_space(8.0);
                     ui.separator();
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        ui.label(RichText::new(&d.description).color(TEXT_DIM));
-                    });
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(&d.description).color(TEXT_DIM));
+                        });
                 }
             });
     }
@@ -912,9 +1065,18 @@ impl GogglesApp {
                     .size(12.0),
                 );
                 ui.add_space(6.0);
-                let armed = self.uninstall_armed.is_some_and(|(a, until)| a == id && Instant::now() < until);
+                let armed = self
+                    .uninstall_armed
+                    .is_some_and(|(a, until)| a == id && Instant::now() < until);
                 if armed {
-                    if ui.add(accent_button(ic::TRASH, "Confirm: remove from library", DANGER)).clicked() {
+                    if ui
+                        .add(accent_button(
+                            ic::TRASH,
+                            "Confirm: remove from library",
+                            DANGER,
+                        ))
+                        .clicked()
+                    {
                         self.actions.push(Action::Uninstall(id));
                     }
                     ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -928,7 +1090,10 @@ impl GogglesApp {
                 return;
             }
             let core = &self.core;
-            let tasks = self.play_tasks.entry(id).or_insert_with(|| core.play_tasks(id));
+            let tasks = self
+                .play_tasks
+                .entry(id)
+                .or_insert_with(|| core.play_tasks(id));
             let mut picked_task = None;
             ui.horizontal(|ui| {
                 if ui.add(accent_button(ic::PLAY, "Play", PLAY)).clicked() {
@@ -938,7 +1103,11 @@ impl GogglesApp {
                     ui.menu_button(ic::icon(ic::CHEVRON_DOWN), |ui| {
                         ui.label(RichText::new("Start…").color(TEXT_FAINT).size(12.0));
                         for t in tasks.iter() {
-                            let label = if t.is_default { format!("{} (Play)", t.name) } else { t.name.clone() };
+                            let label = if t.is_default {
+                                format!("{} (Play)", t.name)
+                            } else {
+                                t.name.clone()
+                            };
                             if ui.button(label).clicked() {
                                 picked_task = Some(t.index);
                                 ui.close();
@@ -948,12 +1117,21 @@ impl GogglesApp {
                     .response
                     .on_hover_text("Other ways to start this game");
                 }
-                if ui.button(ic::label(ic::FOLDER_OPEN, "Folder")).on_hover_text("Open the game folder").clicked() {
+                if ui
+                    .button(ic::label(ic::FOLDER_OPEN, "Folder"))
+                    .on_hover_text("Open the game folder")
+                    .clicked()
+                {
                     self.actions.push(Action::OpenFolder(id));
                 }
-                let armed = self.uninstall_armed.is_some_and(|(a, until)| a == id && Instant::now() < until);
+                let armed = self
+                    .uninstall_armed
+                    .is_some_and(|(a, until)| a == id && Instant::now() < until);
                 if armed {
-                    if ui.add(accent_button(ic::TRASH, "Confirm uninstall", DANGER)).clicked() {
+                    if ui
+                        .add(accent_button(ic::TRASH, "Confirm uninstall", DANGER))
+                        .clicked()
+                    {
                         self.actions.push(Action::Uninstall(id));
                     }
                     ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -968,7 +1146,10 @@ impl GogglesApp {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(ic::icon(ic::WARNING).color(DANGER));
-                    ui.label(RichText::new(format!("It closed right after starting: {reason}.")).color(TEXT));
+                    ui.label(
+                        RichText::new(format!("It closed right after starting: {reason}."))
+                            .color(TEXT),
+                    );
                 });
                 if ui.button("Open log").clicked() {
                     self.actions.push(Action::OpenLog(id));
@@ -991,7 +1172,11 @@ impl GogglesApp {
                     });
             }
             if inst.os == "windows" && !self.caps.umu && !self.caps.wine {
-                ui.label(RichText::new("Windows game: install umu-launcher or wine to play it.").color(BUSY).size(12.0));
+                ui.label(
+                    RichText::new("Windows game: install umu-launcher or wine to play it.")
+                        .color(BUSY)
+                        .size(12.0),
+                );
             }
             return;
         }
@@ -1006,7 +1191,10 @@ impl GogglesApp {
             return;
         }
         if self.account.is_none() {
-            if ui.add(accent_button(ic::SIGN_IN, "Sign in to install", ACCENT)).clicked() {
+            if ui
+                .add(accent_button(ic::SIGN_IN, "Sign in to install", ACCENT))
+                .clicked()
+            {
                 self.actions.push(Action::Login);
             }
             return;
@@ -1016,7 +1204,11 @@ impl GogglesApp {
                 ui.add(egui::Spinner::new());
             }
             Some(DetailState::Failed(e)) => {
-                ui.label(RichText::new(format!("Couldn't load details: {e}")).color(DANGER).size(12.0));
+                ui.label(
+                    RichText::new(format!("Couldn't load details: {e}"))
+                        .color(DANGER)
+                        .size(12.0),
+                );
                 if ui.button(ic::label(ic::REFRESH, "Retry")).clicked() {
                     self.details.remove(&id);
                     self.actions.push(Action::Select(id));
@@ -1034,13 +1226,24 @@ impl GogglesApp {
                     ui.label(RichText::new(msg).color(BUSY).size(12.0));
                     return;
                 }
-                let pick = self.installer_pick.entry(id).or_insert_with(|| usable[0].id.clone());
+                let pick = self
+                    .installer_pick
+                    .entry(id)
+                    .or_insert_with(|| usable[0].id.clone());
                 let label = |i: &goggles_core::InstallerView| {
                     let os = if i.os == "linux" { "Linux" } else { "Windows" };
-                    let ver = i.version.as_deref().map(|v| format!(" · {v}")).unwrap_or_default();
+                    let ver = i
+                        .version
+                        .as_deref()
+                        .map(|v| format!(" · {v}"))
+                        .unwrap_or_default();
                     format!("{os} · {}{ver} · {}", i.language, fmt_bytes(i.size))
                 };
-                let current = usable.iter().find(|i| &i.id == pick).copied().unwrap_or(usable[0]);
+                let current = usable
+                    .iter()
+                    .find(|i| &i.id == pick)
+                    .copied()
+                    .unwrap_or(usable[0]);
                 ui.label(RichText::new("INSTALLER").color(TEXT_FAINT).size(11.0));
                 egui::ComboBox::from_id_salt(("installer", id))
                     .width(ui.available_width())
@@ -1051,7 +1254,10 @@ impl GogglesApp {
                         }
                     });
                 let chosen = pick.clone();
-                if ui.add(accent_button(ic::DOWNLOAD, "Install", ACCENT)).clicked() {
+                if ui
+                    .add(accent_button(ic::DOWNLOAD, "Install", ACCENT))
+                    .clicked()
+                {
                     self.actions.push(Action::Install(id, Some(chosen)));
                 }
                 if current.os == "windows" && !self.caps.umu && !self.caps.wine {
@@ -1082,12 +1288,21 @@ impl GogglesApp {
                 let mut ids: Vec<u64> = self.jobs.keys().copied().collect();
                 ids.sort_unstable();
                 for id in ids {
-                    let Some(job) = self.jobs.get(&id) else { continue };
-                    let title = self.game(id).map(|g| g.title.clone()).unwrap_or_else(|| format!("Game {id}"));
+                    let Some(job) = self.jobs.get(&id) else {
+                        continue;
+                    };
+                    let title = self
+                        .game(id)
+                        .map(|g| g.title.clone())
+                        .unwrap_or_else(|| format!("Game {id}"));
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(title).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button(ic::icon(ic::XMARK)).on_hover_text("Cancel").clicked() {
+                            if ui
+                                .small_button(ic::icon(ic::XMARK))
+                                .on_hover_text("Cancel")
+                                .clicked()
+                            {
                                 self.actions.push(Action::Cancel(id));
                             }
                         });
@@ -1108,7 +1323,11 @@ impl GogglesApp {
             ui.horizontal(|ui| {
                 ui.label(ic::styled(ic::GEAR, "Settings", 18.0, TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(ic::icon(ic::XMARK)).on_hover_text("Close (Esc)").clicked() {
+                    if ui
+                        .button(ic::icon(ic::XMARK))
+                        .on_hover_text("Close (Esc)")
+                        .clicked()
+                    {
                         self.actions.push(Action::ToggleSettings);
                     }
                 });
@@ -1118,7 +1337,11 @@ impl GogglesApp {
 
             ui.label(RichText::new("INSTALL FOLDER").color(TEXT_FAINT).size(11.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(st.install_root.display().to_string()).monospace().color(TEXT_DIM));
+                ui.label(
+                    RichText::new(st.install_root.display().to_string())
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Change…").clicked() {
                         self.actions.push(Action::ChooseRoot);
@@ -1127,65 +1350,90 @@ impl GogglesApp {
             });
             ui.separator();
 
-            egui::Grid::new("settings-grid").num_columns(2).spacing(vec2(24.0, 12.0)).show(ui, |ui| {
-                ui.label("Preferred language");
-                let mut lang = st.language.clone();
-                egui::ComboBox::from_id_salt("lang")
-                    .selected_text(lang_name(&lang))
-                    .show_ui(ui, |ui| {
-                        for (code, name) in LANGS {
-                            ui.selectable_value(&mut lang, (*code).to_owned(), *name);
-                        }
-                    });
-                if lang != st.language {
-                    self.actions.push(Action::Patch(SettingsPatch { language: Some(lang), ..Default::default() }));
-                }
-                ui.end_row();
+            egui::Grid::new("settings-grid")
+                .num_columns(2)
+                .spacing(vec2(24.0, 12.0))
+                .show(ui, |ui| {
+                    ui.label("Preferred language");
+                    let mut lang = st.language.clone();
+                    egui::ComboBox::from_id_salt("lang")
+                        .selected_text(lang_name(&lang))
+                        .show_ui(ui, |ui| {
+                            for (code, name) in LANGS {
+                                ui.selectable_value(&mut lang, (*code).to_owned(), *name);
+                            }
+                        });
+                    if lang != st.language {
+                        self.actions.push(Action::Patch(SettingsPatch {
+                            language: Some(lang),
+                            ..Default::default()
+                        }));
+                    }
+                    ui.end_row();
 
-                ui.label("Parallel file downloads");
-                let mut pf = st.parallel_files;
-                ui.add(egui::Slider::new(&mut pf, 1..=8));
-                if pf != st.parallel_files {
-                    self.actions.push(Action::Patch(SettingsPatch { parallel_files: Some(pf), ..Default::default() }));
-                }
-                ui.end_row();
+                    ui.label("Parallel file downloads");
+                    let mut pf = st.parallel_files;
+                    ui.add(egui::Slider::new(&mut pf, 1..=8));
+                    if pf != st.parallel_files {
+                        self.actions.push(Action::Patch(SettingsPatch {
+                            parallel_files: Some(pf),
+                            ..Default::default()
+                        }));
+                    }
+                    ui.end_row();
 
-                ui.label("Games at once").on_hover_text("Takes effect after restart");
-                let mut pg = st.parallel_games;
-                ui.add(egui::Slider::new(&mut pg, 1..=4));
-                if pg != st.parallel_games {
-                    self.actions.push(Action::Patch(SettingsPatch { parallel_games: Some(pg), ..Default::default() }));
-                }
-                ui.end_row();
+                    ui.label("Games at once")
+                        .on_hover_text("Takes effect after restart");
+                    let mut pg = st.parallel_games;
+                    ui.add(egui::Slider::new(&mut pg, 1..=4));
+                    if pg != st.parallel_games {
+                        self.actions.push(Action::Patch(SettingsPatch {
+                            parallel_games: Some(pg),
+                            ..Default::default()
+                        }));
+                    }
+                    ui.end_row();
 
-                ui.label("Keep installers");
-                let mut keep = st.keep_installers;
-                if ui.checkbox(&mut keep, "Leave downloads on disk").changed() {
-                    self.actions.push(Action::Patch(SettingsPatch { keep_installers: Some(keep), ..Default::default() }));
-                }
-                ui.end_row();
+                    ui.label("Keep installers");
+                    let mut keep = st.keep_installers;
+                    if ui.checkbox(&mut keep, "Leave downloads on disk").changed() {
+                        self.actions.push(Action::Patch(SettingsPatch {
+                            keep_installers: Some(keep),
+                            ..Default::default()
+                        }));
+                    }
+                    ui.end_row();
 
-                ui.label("Require checksums");
-                let mut req = st.require_checksums;
-                if ui.checkbox(&mut req, "Refuse files without a GOG MD5").changed() {
-                    self.actions.push(Action::Patch(SettingsPatch { require_checksums: Some(req), ..Default::default() }));
-                }
-                ui.end_row();
+                    ui.label("Require checksums");
+                    let mut req = st.require_checksums;
+                    if ui
+                        .checkbox(&mut req, "Refuse files without a GOG MD5")
+                        .changed()
+                    {
+                        self.actions.push(Action::Patch(SettingsPatch {
+                            require_checksums: Some(req),
+                            ..Default::default()
+                        }));
+                    }
+                    ui.end_row();
 
-                ui.label("Windows games run with");
-                let mut runner = st.runner;
-                egui::ComboBox::from_id_salt("runner")
-                    .selected_text(runner_name(runner))
-                    .show_ui(ui, |ui| {
-                        for r in [Runner::Auto, Runner::Umu, Runner::Wine] {
-                            ui.selectable_value(&mut runner, r, runner_name(r));
-                        }
-                    });
-                if runner != st.runner {
-                    self.actions.push(Action::Patch(SettingsPatch { runner: Some(runner), ..Default::default() }));
-                }
-                ui.end_row();
-            });
+                    ui.label("Windows games run with");
+                    let mut runner = st.runner;
+                    egui::ComboBox::from_id_salt("runner")
+                        .selected_text(runner_name(runner))
+                        .show_ui(ui, |ui| {
+                            for r in [Runner::Auto, Runner::Umu, Runner::Wine] {
+                                ui.selectable_value(&mut runner, r, runner_name(r));
+                            }
+                        });
+                    if runner != st.runner {
+                        self.actions.push(Action::Patch(SettingsPatch {
+                            runner: Some(runner),
+                            ..Default::default()
+                        }));
+                    }
+                    ui.end_row();
+                });
 
             ui.horizontal(|ui| {
                 for (name, found) in [
@@ -1193,7 +1441,11 @@ impl GogglesApp {
                     ("umu-run", self.caps.umu),
                     ("wine", self.caps.wine),
                 ] {
-                    let (icon, color) = if found { (ic::CHECK_CIRCLE, INSTALLED) } else { (ic::XMARK, TEXT_FAINT) };
+                    let (icon, color) = if found {
+                        (ic::CHECK_CIRCLE, INSTALLED)
+                    } else {
+                        (ic::XMARK, TEXT_FAINT)
+                    };
                     ui.label(ic::icon(icon).color(color).size(12.0));
                     ui.label(RichText::new(name).color(TEXT_DIM).size(12.0));
                     ui.add_space(10.0);
@@ -1206,7 +1458,9 @@ impl GogglesApp {
     }
 
     fn login_modal(&mut self, ctx: &egui::Context) {
-        let Login::Waiting { mode, paste, busy } = &mut self.login else { return };
+        let Login::Waiting { mode, paste, busy } = &mut self.login else {
+            return;
+        };
         let busy = *busy;
         let mut actions = Vec::new();
         egui::Modal::new(egui::Id::unique("login")).show(ctx, |ui| {
@@ -1224,18 +1478,29 @@ impl GogglesApp {
                 LoginMode::Window { .. } => {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new());
-                        ui.label(RichText::new("Finish signing in in the GOG window…").color(TEXT_DIM));
+                        ui.label(
+                            RichText::new("Finish signing in in the GOG window…").color(TEXT_DIM),
+                        );
                     });
                 }
                 LoginMode::WindowClosed => {
                     ui.label(RichText::new("The sign-in window was closed.").color(TEXT_DIM));
                     ui.add_space(6.0);
-                    if ui.add(accent_button(ic::SIGN_IN, "Open sign-in window again", ACCENT)).clicked() {
+                    if ui
+                        .add(accent_button(
+                            ic::SIGN_IN,
+                            "Open sign-in window again",
+                            ACCENT,
+                        ))
+                        .clicked()
+                    {
                         actions.push(Action::Login);
                     }
                 }
                 LoginMode::Browser { .. } => {
-                    ui.label(RichText::new("GOG's sign-in page is open in your browser.").color(TEXT));
+                    ui.label(
+                        RichText::new("GOG's sign-in page is open in your browser.").color(TEXT),
+                    );
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
@@ -1248,7 +1513,11 @@ impl GogglesApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(12.0));
-                        ui.label(RichText::new("Waiting for the copied address…").color(TEXT_FAINT).size(12.0));
+                        ui.label(
+                            RichText::new("Waiting for the copied address…")
+                                .color(TEXT_FAINT)
+                                .size(12.0),
+                        );
                     });
                     ui.add_space(10.0);
                     // Fallback: paste by hand. Focused by default so Ctrl+V just
@@ -1301,7 +1570,11 @@ impl GogglesApp {
             .interactable(false)
             .show(ctx, |ui| {
                 for t in &self.toasts {
-                    let fill = if t.error { Color32::from_rgb(0x4a, 0x1f, 0x22) } else { CARD_HOVER };
+                    let fill = if t.error {
+                        Color32::from_rgb(0x4a, 0x1f, 0x22)
+                    } else {
+                        CARD_HOVER
+                    };
                     egui::Frame::new()
                         .fill(fill)
                         .corner_radius(8)
@@ -1310,7 +1583,11 @@ impl GogglesApp {
                         .show(ui, |ui| {
                             ui.set_max_width(560.0);
                             ui.horizontal(|ui| {
-                                let (icon, color) = if t.error { (ic::WARNING, DANGER) } else { (ic::CHECK_CIRCLE, INSTALLED) };
+                                let (icon, color) = if t.error {
+                                    (ic::WARNING, DANGER)
+                                } else {
+                                    (ic::CHECK_CIRCLE, INSTALLED)
+                                };
                                 ui.label(ic::icon(icon).color(color));
                                 ui.label(&t.text);
                             });
@@ -1325,7 +1602,12 @@ impl GogglesApp {
     fn keyboard(&mut self, ctx: &egui::Context) {
         let (find, refresh, esc, slash) = ctx.input(|i| {
             let cmd = i.modifiers.command;
-            (cmd && i.key_pressed(Key::F), cmd && i.key_pressed(Key::R), i.key_pressed(Key::Escape), i.key_pressed(Key::Slash))
+            (
+                cmd && i.key_pressed(Key::F),
+                cmd && i.key_pressed(Key::R),
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::Slash),
+            )
         });
         let search_id = egui::Id::unique("search");
         let typing = ctx.memory(|m| m.focused().is_some());
@@ -1360,7 +1642,11 @@ impl eframe::App for GogglesApp {
         self.top_bar(ui);
         self.details_panel(ui);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(18)))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::same(18)),
+            )
             .show(ui, |ui| self.grid(ui));
 
         if self.show_downloads {
@@ -1394,7 +1680,11 @@ async fn core_session(core: &Goggles) -> Result<Option<Account>, String> {
 /// so nothing else can pose as the sign-in window.
 fn login_window_exe() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let path = exe.parent()?.join(if cfg!(windows) { "goggles-login.exe" } else { "goggles-login" });
+    let path = exe.parent()?.join(if cfg!(windows) {
+        "goggles-login.exe"
+    } else {
+        "goggles-login"
+    });
     path.is_file().then_some(path)
 }
 
@@ -1446,27 +1736,44 @@ fn open_external(target: &std::ffi::OsStr, toasts: &mut Vec<Toast>) {
     } else {
         "xdg-open"
     };
-    let result = launch::which(opener).ok_or_else(|| format!("{opener} not found")).and_then(|p| {
-        std::process::Command::new(p)
-            .arg(target)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map(|_| ())
-            .map_err(s)
-    });
+    let result = launch::which(opener)
+        .ok_or_else(|| format!("{opener} not found"))
+        .and_then(|p| {
+            std::process::Command::new(p)
+                .arg(target)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map(|mut child| {
+                    // Reap it when it exits (xdg-open returns quickly), so no
+                    // zombie process is left behind.
+                    std::thread::spawn(move || child.wait());
+                })
+                .map_err(s)
+        });
     if let Err(e) = result {
-        toasts.push(Toast { text: format!("Couldn't open: {e}"), error: true, until: Instant::now() + Duration::from_secs(6) });
+        toasts.push(Toast {
+            text: format!("Couldn't open: {e}"),
+            error: true,
+            until: Instant::now() + Duration::from_secs(6),
+        });
     }
 }
 
 /// Decode and downscale a cover off the UI thread.
 fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
-    let img = if img.width() > 400 { img.thumbnail(400, 400) } else { img };
+    let img = if img.width() > 400 {
+        img.thumbnail(400, 400)
+    } else {
+        img
+    };
     let rgba = img.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        &rgba,
+    ))
 }
 
 // ---- drawing helpers -----------------------------------------------------
@@ -1489,19 +1796,33 @@ fn game_card(
     }
     let hovered = resp.hovered();
     let painter = ui.painter();
-    painter.rect_filled(rect, 10, if hovered || selected { CARD_HOVER } else { CARD });
+    painter.rect_filled(
+        rect,
+        10,
+        if hovered || selected {
+            CARD_HOVER
+        } else {
+            CARD
+        },
+    );
     if selected {
         painter.rect_stroke(rect, 10, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
     }
 
-    let cover_rect = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(w - 12.0, (w - 12.0) * COVER_ASPECT));
+    let cover_rect = Rect::from_min_size(
+        rect.min + vec2(6.0, 6.0),
+        vec2(w - 12.0, (w - 12.0) * COVER_ASPECT),
+    );
     match cover {
         Some(tex) => paint_texture(ui, tex, cover_rect, 7),
         None => paint_placeholder(ui, cover_rect, &g.title, 7),
     }
     let painter = ui.painter();
     if let Some(job) = job {
-        let bar = Rect::from_min_max(cover_rect.left_bottom() - vec2(0.0, 5.0), cover_rect.right_bottom());
+        let bar = Rect::from_min_max(
+            cover_rect.left_bottom() - vec2(0.0, 5.0),
+            cover_rect.right_bottom(),
+        );
         painter.rect_filled(bar, 0, Color32::from_black_alpha(160));
         let frac = job_fraction(job, ui.input(|i| i.time));
         let (a, b) = frac;
@@ -1519,7 +1840,13 @@ fn game_card(
     } else if job.is_some() {
         Some(BUSY)
     } else {
-        g.installed.as_ref().map(|inst| if inst.available { INSTALLED } else { TEXT_FAINT })
+        g.installed.as_ref().map(|inst| {
+            if inst.available {
+                INSTALLED
+            } else {
+                TEXT_FAINT
+            }
+        })
     };
     let mut x = rect.left() + 12.0;
     if let Some(c) = dot {
@@ -1533,19 +1860,33 @@ fn game_card(
         plat_job.append(
             glyph,
             if i == 0 { 0.0 } else { 10.0 },
-            egui::TextFormat { font_id: FontId::new(16.0, ic::family()), color: TEXT_DIM, valign: Align::Center, ..Default::default() },
+            egui::TextFormat {
+                font_id: FontId::new(16.0, ic::family()),
+                color: TEXT_DIM,
+                valign: Align::Center,
+                ..Default::default()
+            },
         );
     }
     let plat = painter.layout_job(plat_job);
     let plat_x = rect.right() - 12.0 - plat.size().x;
-    painter.galley(egui::pos2(plat_x, row_y - plat.size().y / 2.0), plat, TEXT_DIM);
+    painter.galley(
+        egui::pos2(plat_x, row_y - plat.size().y / 2.0),
+        plat,
+        TEXT_DIM,
+    );
 
-    let mut job_text = LayoutJob::simple_singleline(g.title.clone(), FontId::proportional(16.0), TEXT);
+    let mut job_text =
+        LayoutJob::simple_singleline(g.title.clone(), FontId::proportional(16.0), TEXT);
     job_text.wrap = TextWrapping::truncate_at_width((plat_x - 12.0 - x).max(10.0));
     let title = painter.layout_job(job_text);
     painter.galley(egui::pos2(x, row_y - title.size().y / 2.0), title, TEXT);
 
-    let resp = if hovered { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let resp = if hovered {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     resp.on_hover_text_at_pointer(&g.title)
 }
 
@@ -1556,10 +1897,18 @@ fn brand_mark(ui: &mut egui::Ui) {
     let p = ui.painter();
     for cx in [rect.left() + 7.5, rect.right() - 7.5] {
         let c = egui::pos2(cx, rect.center().y);
-        p.circle(c, 6.5, RUNNING.gamma_multiply(0.35), Stroke::new(1.5, RUNNING));
+        p.circle(
+            c,
+            6.5,
+            RUNNING.gamma_multiply(0.35),
+            Stroke::new(1.5, RUNNING),
+        );
     }
     p.line_segment(
-        [egui::pos2(rect.left() + 14.0, rect.center().y), egui::pos2(rect.right() - 14.0, rect.center().y)],
+        [
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            egui::pos2(rect.right() - 14.0, rect.center().y),
+        ],
         Stroke::new(1.5, RUNNING),
     );
 }
@@ -1579,7 +1928,13 @@ fn paint_placeholder(ui: &egui::Ui, rect: Rect, title: &str, radius: u8) {
         .take(2)
         .flat_map(char::to_uppercase)
         .collect();
-    p.text(rect.center(), Align2::CENTER_CENTER, initials, FontId::proportional(28.0), Color32::from_white_alpha(28));
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        initials,
+        FontId::proportional(28.0),
+        Color32::from_white_alpha(28),
+    );
 }
 
 /// Fill range of a progress bar: determinate while downloading, a sliding
@@ -1610,7 +1965,9 @@ fn progress_bar(ui: &mut egui::Ui, job: &JobProgress, height: f32) {
         p.rect_filled(fill, r, BUSY);
     }
     if job.phase != Phase::Downloading {
-        ui.ctx().request_repaint();
+        // Animated bar: ~30 fps is smooth enough, and on high-refresh
+        // monitors it's a fraction of the CPU/GPU of redrawing every frame.
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
 }
 
@@ -1618,9 +1975,17 @@ fn job_numbers(ui: &mut egui::Ui, job: &JobProgress) {
     let dim = |t: String| RichText::new(t).color(TEXT_DIM).size(12.0);
     match job.phase {
         Phase::Downloading => {
-            ui.label(dim(format!("{} / {}", fmt_bytes(job.done), fmt_bytes(job.total))));
+            ui.label(dim(format!(
+                "{} / {}",
+                fmt_bytes(job.done),
+                fmt_bytes(job.total)
+            )));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(dim(format!("{}/s  {}", fmt_bytes(job.speed), fmt_eta(job.total.saturating_sub(job.done), job.speed))));
+                ui.label(dim(format!(
+                    "{}/s  {}",
+                    fmt_bytes(job.speed),
+                    fmt_eta(job.total.saturating_sub(job.done), job.speed)
+                )));
             });
         }
         Phase::Queued => {
@@ -1699,7 +2064,10 @@ const LANGS: &[(&str, &str)] = &[
 ];
 
 fn lang_name(code: &str) -> &str {
-    LANGS.iter().find(|(c, _)| *c == code).map_or(code, |(_, n)| n)
+    LANGS
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or(code, |(_, n)| n)
 }
 
 fn runner_name(r: Runner) -> &'static str {

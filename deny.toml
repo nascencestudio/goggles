@@ -1,0 +1,59 @@
+# cargo-deny policy: `cargo deny check` (run in CI on every push).
+
+[graph]
+# Goggles only ships for Linux; don't judge Windows/macOS-only crates.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = false
+
+[advisories]
+# Any RustSec vulnerability fails the check. Unmaintained crates do too,
+# unless they're listed here with the reason.
+unmaintained = "all"
+yanked = "deny"
+ignore = [
+    # zvariant, zvariant_derive and zbus_names were merged into zbus 6. Not
+    # vulnerabilities. keyring's Secret Service store
+    # (zbus-secret-service-keyring-store 1.0.1) still needs secret-service 5
+    # and so zbus 5; moving our own zbus to 6 would only add a second copy.
+    # Revisit when that store moves to zbus 6.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; keyring store still on zbus 5" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; keyring store still on zbus 5" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; keyring store still on zbus 5" },
+]
+
+[licenses]
+# Everything must be compatible with GPL-3.0-or-later.
+allow = [
+    "GPL-3.0-or-later",
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    "MPL-2.0",
+    "Unicode-3.0",
+    # egui's bundled default fonts.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Two versions of one crate cost build time and binary size. Warn, so they
+# show up in CI logs, but don't fail: they mostly come from upstream crates.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# crates.io only: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

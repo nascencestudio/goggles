@@ -218,7 +218,9 @@ impl GogClient {
             #[serde(default)]
             summary: Option<std::collections::HashMap<String, String>>,
         }
-        let u = url(&format!("https://gamesdb.gog.com/platforms/gog/external_releases/{id}"))?;
+        let u = url(&format!(
+            "https://gamesdb.gog.com/platforms/gog/external_releases/{id}"
+        ))?;
         let resp = self.http.get(u).send().await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -295,7 +297,9 @@ pub fn parse_checksum(xml: &[u8]) -> Checksum {
                             out.md5 = (v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
                                 .then_some(v);
                         }
-                        "total_size" => out.size = attr.value.trim().parse().ok().filter(|&n| n > 0),
+                        "total_size" => {
+                            out.size = attr.value.trim().parse().ok().filter(|&n| n > 0)
+                        }
                         _ => {}
                     }
                 }
@@ -484,7 +488,10 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_gamesdb_fallback_for_doom() {
-        let api = GogClient::new(crate::http::client().unwrap(), crate::auth::TokenStore::new("goggles-test"));
+        let api = GogClient::new(
+            crate::http::client().unwrap(),
+            crate::auth::TokenStore::new("goggles-test"),
+        );
         let text = api.gamesdb_summary(1413291984).await.unwrap().unwrap();
         assert!(text.contains("id Software"), "{text}");
         assert!(!text.contains("product_description"));
@@ -492,9 +499,14 @@ mod tests {
 
     #[test]
     fn placeholder_keys_are_removed() {
-        let raw = html_to_text("product_description_1413291984\n<br>product_feature_1413291984\n<br>\n<ul><li>product_feature_1413291984</li></ul>");
+        let raw = html_to_text(
+            "product_description_1413291984\n<br>product_feature_1413291984\n<br>\n<ul><li>product_feature_1413291984</li></ul>",
+        );
         assert_eq!(strip_placeholders(&raw), "");
-        assert_eq!(strip_placeholders("Real text\nproduct_feature_12\nMore"), "Real text\nMore");
+        assert_eq!(
+            strip_placeholders("Real text\nproduct_feature_12\nMore"),
+            "Real text\nMore"
+        );
         // Normal prose that merely ends in a number stays.
         assert_eq!(strip_placeholders("Released in 1993"), "Released in 1993");
         assert_eq!(strip_placeholders("Episode_2"), "Episode_2");
@@ -509,7 +521,10 @@ mod tests {
         let c = parse_checksum(xml);
         assert_eq!(c.md5.as_deref(), Some("0123456789abcdef0123456789abcdef"));
         assert_eq!(c.size, Some(20));
-        assert_eq!(parse_checksum(b"<file md5=\"nothex\"/>"), Checksum::default());
+        assert_eq!(
+            parse_checksum(b"<file md5=\"nothex\"/>"),
+            Checksum::default()
+        );
         assert_eq!(parse_checksum(b"garbage"), Checksum::default());
     }
 

@@ -31,7 +31,10 @@ pub const DIABLO_GOG_ID: u64 = 1412601690;
 const ENGINE_TASK_BASE: usize = 1 << 20;
 const DEVILUTIONX_DIABLO: usize = ENGINE_TASK_BASE;
 const DEVILUTIONX_HELLFIRE: usize = ENGINE_TASK_BASE + 1;
-const _: () = assert!(ENGINE_TASK_BASE > 10_000, "must stay out of manifest index range");
+const _: () = assert!(
+    ENGINE_TASK_BASE > 10_000,
+    "must stay out of manifest index range"
+);
 
 /// The DevilutionX binary: next to Goggles' own (the Flatpak builds it into
 /// /app/bin), else a system install on PATH.
@@ -47,7 +50,10 @@ fn devilutionx() -> Option<PathBuf> {
 /// archives are DIABDAT.MPQ but hellfire.mpq).
 fn find_file_ci(dir: &Path, name: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
-        let ok = e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name))
+        let ok = e
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
             && e.file_type().is_ok_and(|t| t.is_file());
         ok.then(|| e.path())
     })
@@ -59,7 +65,11 @@ fn engine_tasks(dir: &Path, id: u64) -> Vec<(usize, &'static str)> {
     engine_tasks_with(dir, id, || devilutionx().is_some())
 }
 
-fn engine_tasks_with(dir: &Path, id: u64, have_engine: impl FnOnce() -> bool) -> Vec<(usize, &'static str)> {
+fn engine_tasks_with(
+    dir: &Path,
+    id: u64,
+    have_engine: impl FnOnce() -> bool,
+) -> Vec<(usize, &'static str)> {
     if id != DIABLO_GOG_ID || find_file_ci(dir, "DIABDAT.MPQ").is_none() || !have_engine() {
         return Vec::new();
     }
@@ -76,9 +86,12 @@ fn engine_tasks_with(dir: &Path, id: u64, have_engine: impl FnOnce() -> bool) ->
 /// or linking anything. Saves and settings stay in DevilutionX's own folder.
 fn engine_spec(dir: &Path, id: u64, task: usize) -> Result<LaunchSpec> {
     if !engine_tasks(dir, id).iter().any(|(t, _)| *t == task) {
-        return Err(Error::Launch("DevilutionX or the game's data files aren't available".into()));
+        return Err(Error::Launch(
+            "DevilutionX or the game's data files aren't available".into(),
+        ));
     }
-    let program = devilutionx().ok_or_else(|| Error::Launch("DevilutionX isn't installed".into()))?;
+    let program =
+        devilutionx().ok_or_else(|| Error::Launch("DevilutionX isn't installed".into()))?;
     let data = dir
         .to_str()
         .ok_or_else(|| Error::Launch("the game folder's path isn't valid UTF-8".into()))?
@@ -233,11 +246,14 @@ pub fn windows_tasks(dir: &Path, id: u64) -> Result<Vec<PlayTaskInfo>> {
         Some(_) => None,
         None => default_task(&info.play_tasks),
     };
-    let engine_infos = engines.iter().enumerate().map(|(i, (index, name))| PlayTaskInfo {
-        index: *index,
-        name: (*name).to_owned(),
-        is_default: i == 0,
-    });
+    let engine_infos = engines
+        .iter()
+        .enumerate()
+        .map(|(i, (index, name))| PlayTaskInfo {
+            index: *index,
+            name: (*name).to_owned(),
+            is_default: i == 0,
+        });
     let mut tasks: Vec<PlayTaskInfo> = info
         .play_tasks
         .iter()
@@ -279,7 +295,9 @@ pub fn windows_spec(dir: &Path, id: u64, task: Option<usize>) -> Result<LaunchSp
             .play_tasks
             .get(i)
             .filter(|t| t.launchable())
-            .ok_or_else(|| Error::Launch("that launch option is no longer in the game manifest".into()))?,
+            .ok_or_else(|| {
+                Error::Launch("that launch option is no longer in the game manifest".into())
+            })?,
         None => default_task(&info.play_tasks)
             .and_then(|i| info.play_tasks.get(i))
             .ok_or_else(|| Error::Launch("the game manifest has no launchable task".into()))?,
@@ -291,7 +309,10 @@ pub fn windows_spec(dir: &Path, id: u64, task: Option<usize>) -> Result<LaunchSp
     }
     let cwd = match task.working_dir.as_deref().filter(|w| !w.is_empty()) {
         Some(w) => join_confined(dir, &windows_rel(w))?,
-        None => program.parent().map(Path::to_path_buf).unwrap_or_else(|| dir.to_path_buf()),
+        None => program
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| dir.to_path_buf()),
     };
     let args = task
         .arguments
@@ -354,7 +375,9 @@ const LOG_SCAN: u64 = 64 * 1024;
 
 fn read_log(log: &Path, tail: bool) -> String {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(log) else { return String::new() };
+    let Ok(mut f) = std::fs::File::open(log) else {
+        return String::new();
+    };
     if tail {
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
         let _ = f.seek(SeekFrom::Start(len.saturating_sub(LOG_SCAN)));
@@ -376,7 +399,9 @@ pub fn umu_setup(log: &Path) -> UmuSetup {
             return UmuSetup::Started;
         }
         if msg.starts_with("Downloading ") || msg.starts_with("Extracting ") {
-            let msg = msg.trim_end_matches("please wait...").trim_end_matches([',', ' ', '.']);
+            let msg = msg
+                .trim_end_matches("please wait...")
+                .trim_end_matches([',', ' ', '.']);
             state = UmuSetup::Busy(msg.chars().take(160).collect());
         }
     }
@@ -427,7 +452,9 @@ fn with_log(cmd: &mut tokio::process::Command, log: &std::fs::File) -> Result<()
 /// shims). On Windows a DLL in the game folder wins; Wine prefers its
 /// built-in one, which for old DirectDraw games often means a white screen.
 /// Networking DLLs (e.g. IPX wrappers) are left to Wine on purpose.
-const WRAPPER_DLLS: &[&str] = &["ddraw", "d3d8", "d3d9", "d3dimm", "dinput", "dinput8", "dsound", "winmm"];
+const WRAPPER_DLLS: &[&str] = &[
+    "ddraw", "d3d8", "d3d9", "d3dimm", "dinput", "dinput8", "dsound", "winmm",
+];
 
 /// `WINEDLLOVERRIDES` value preferring the game's own copy of any
 /// [`WRAPPER_DLLS`] found in `dirs`, or `None` if there are none.
@@ -449,7 +476,13 @@ pub fn native_overrides(dirs: &[&Path]) -> Option<String> {
         })
         .collect();
     found.dedup();
-    (!found.is_empty()).then(|| found.iter().map(|d| format!("{d}=n,b")).collect::<Vec<_>>().join(";"))
+    (!found.is_empty()).then(|| {
+        found
+            .iter()
+            .map(|d| format!("{d}=n,b"))
+            .collect::<Vec<_>>()
+            .join(";")
+    })
 }
 
 /// Build the process for a launch spec. No shell is involved anywhere.
@@ -470,7 +503,9 @@ pub fn command(
             c.env("PROTON_USE_WINED3D", "1");
         }
         let exe_dir = spec.program.parent().unwrap_or(&spec.cwd);
-        if let Some(ov) = native_overrides(&[exe_dir, &spec.cwd]).filter(|_| options.bundled_wrappers) {
+        if let Some(ov) =
+            native_overrides(&[exe_dir, &spec.cwd]).filter(|_| options.bundled_wrappers)
+        {
             // Keep anything the user set themselves; theirs comes last and wins.
             let value = match std::env::var("WINEDLLOVERRIDES") {
                 Ok(user) if !user.is_empty() => format!("{ov};{user}"),
@@ -501,7 +536,9 @@ pub fn regedit_command(
         .filter(|s| s.starts_with('/'))
         .ok_or_else(|| Error::Launch("registry file path is not usable".into()))?;
     let mut cmd = runner_command(runner, id, prefix)?;
-    cmd.arg("regedit").arg("/S").arg(format!("Z:{}", reg.replace('/', "\\")));
+    cmd.arg("regedit")
+        .arg("/S")
+        .arg(format!("Z:{}", reg.replace('/', "\\")));
     with_log(&mut cmd, log)?;
     Ok(cmd)
 }
@@ -520,7 +557,10 @@ mod tests {
         assert!(engine_tasks_with(dir, 1, || true).is_empty());
         assert!(engine_tasks_with(dir, DIABLO_GOG_ID, || false).is_empty());
         let ids = |v: Vec<(usize, &str)>| v.into_iter().map(|(i, _)| i).collect::<Vec<_>>();
-        assert_eq!(ids(engine_tasks_with(dir, DIABLO_GOG_ID, || true)), [DEVILUTIONX_DIABLO]);
+        assert_eq!(
+            ids(engine_tasks_with(dir, DIABLO_GOG_ID, || true)),
+            [DEVILUTIONX_DIABLO]
+        );
         std::fs::create_dir(dir.join("hellfire")).unwrap();
         std::fs::write(dir.join("hellfire").join("HELLFIRE.MPQ"), b"").unwrap();
         assert_eq!(
@@ -539,8 +579,15 @@ mod tests {
         let log = tmp.path().join("g.log");
         assert_eq!(umu_setup(&log), UmuSetup::Pending);
         std::fs::write(&log, "INFO: umu-launcher version 1.4.4\nINFO: Downloading steamrt4 (SteamLinuxRuntime_4.tar.xz), please wait...\n").unwrap();
-        assert_eq!(umu_setup(&log), UmuSetup::Busy("Downloading steamrt4 (SteamLinuxRuntime_4.tar.xz)".into()));
-        std::fs::write(&log, "INFO: Downloading x...\nINFO: Running 'UMU-Proton' using runtime 'steamrt4'\n").unwrap();
+        assert_eq!(
+            umu_setup(&log),
+            UmuSetup::Busy("Downloading steamrt4 (SteamLinuxRuntime_4.tar.xz)".into())
+        );
+        std::fs::write(
+            &log,
+            "INFO: Downloading x...\nINFO: Running 'UMU-Proton' using runtime 'steamrt4'\n",
+        )
+        .unwrap();
         assert_eq!(umu_setup(&log), UmuSetup::Started);
     }
 
@@ -549,7 +596,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("g.log");
         std::fs::write(&log, "Starting ScummVM\n/x/scummvm_x86_64: error while loading shared libraries: libjpeg.so.8: cannot open shared object file\nDone.\n").unwrap();
-        assert_eq!(quick_exit_reason(&log, None), "it needs the library libjpeg.so.8, which isn't available");
+        assert_eq!(
+            quick_exit_reason(&log, None),
+            "it needs the library libjpeg.so.8, which isn't available"
+        );
         std::fs::write(&log, "hi\n").unwrap();
         assert_eq!(quick_exit_reason(&log, None), "no error was reported");
     }
@@ -611,13 +661,24 @@ mod tests {
         .unwrap();
         let tasks = windows_tasks(dir, 7).unwrap();
         // GOG's primary task is only a launcher, so Play starts the game.
-        assert_eq!(tasks.iter().map(|t| (t.index, t.name.as_str(), t.is_default)).collect::<Vec<_>>(),
-            vec![(1, "Hellfire", true), (0, "Diablo", false)]);
-        assert_eq!(windows_spec(dir, 7, None).unwrap().program, dir.join("hellfire/hellfire.exe"));
+        assert_eq!(
+            tasks
+                .iter()
+                .map(|t| (t.index, t.name.as_str(), t.is_default))
+                .collect::<Vec<_>>(),
+            vec![(1, "Hellfire", true), (0, "Diablo", false)]
+        );
+        assert_eq!(
+            windows_spec(dir, 7, None).unwrap().program,
+            dir.join("hellfire/hellfire.exe")
+        );
         let s = windows_spec(dir, 7, Some(1)).unwrap();
         assert_eq!(s.program, dir.join("hellfire/hellfire.exe"));
         assert_eq!(s.cwd, dir.join("hellfire"));
-        assert!(windows_spec(dir, 7, Some(2)).is_err(), "documents can't be launched");
+        assert!(
+            windows_spec(dir, 7, Some(2)).is_err(),
+            "documents can't be launched"
+        );
         assert!(windows_spec(dir, 7, Some(9)).is_err());
     }
 }

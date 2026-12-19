@@ -49,7 +49,9 @@ pub fn start(on_found: impl FnOnce(String) + Send + 'static) -> Option<Watch> {
     std::thread::Builder::new()
         .name("goggles-clipboard".into())
         .spawn(move || {
-            let Ok(mut clipboard) = arboard::Clipboard::new() else { return };
+            let Ok(mut clipboard) = arboard::Clipboard::new() else {
+                return;
+            };
             // Whatever is on the clipboard already predates this sign-in.
             let mut last = fingerprint(clipboard.get_text().ok().as_deref());
             let started = Instant::now();
@@ -85,10 +87,19 @@ mod tests {
 
     #[test]
     fn recognises_only_the_redirect() {
-        assert!(login_url("  https://embed.gog.com/on_login_success?origin=client&code=abc\n").is_some());
+        assert!(
+            login_url("  https://embed.gog.com/on_login_success?origin=client&code=abc\n")
+                .is_some()
+        );
         assert!(login_url("hunter2").is_none());
         assert!(login_url("https://embed.gog.com.evil.io/on_login_success?code=abc").is_none());
         assert!(login_url("https://embed.gog.com/on_login_success?origin=client").is_none());
-        assert!(login_url(&format!("https://embed.gog.com/on_login_success?code={}", "a".repeat(MAX_LEN))).is_none());
+        assert!(
+            login_url(&format!(
+                "https://embed.gog.com/on_login_success?code={}",
+                "a".repeat(MAX_LEN)
+            ))
+            .is_none()
+        );
     }
 }

@@ -68,7 +68,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
         .with_navigation_handler(move |raw: String| {
-            let Ok(url) = url::Url::parse(&raw) else { return false };
+            let Ok(url) = url::Url::parse(&raw) else {
+                return false;
+            };
             if auth::is_login_redirect(&url) {
                 // Hand the URL to the parent and never load the page itself.
                 use std::io::Write;
@@ -85,7 +87,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let _webview = {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
-        let vbox = window.default_vbox().ok_or("no GTK container for the webview")?;
+        let vbox = window
+            .default_vbox()
+            .ok_or("no GTK container for the webview")?;
         builder.build_gtk(vbox)?
     };
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -99,7 +103,10 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 exit_code = 0;
                 *control_flow = ControlFlow::ExitWithCode(exit_code);
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
                 *control_flow = ControlFlow::ExitWithCode(exit_code);
             }
             _ => {}
