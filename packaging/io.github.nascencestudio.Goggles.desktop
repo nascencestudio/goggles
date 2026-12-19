@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Goggles
+GenericName=GOG Client
+Comment=A fast, secure GOG game library client
+Exec=goggles
+Icon=io.github.nascencestudio.Goggles
+Terminal=false
+Categories=Game;
+Keywords=GOG;games;library;launcher;
+StartupWMClass=io.github.nascencestudio.Goggles

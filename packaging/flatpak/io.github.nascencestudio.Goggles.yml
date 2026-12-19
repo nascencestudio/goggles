@@ -1,0 +1,244 @@
+# Flatpak manifest for Goggles.
+#
+# Local build + install (from the repo root):
+#   flatpak run org.flatpak.Builder --user --install --force-clean \
+#     --state-dir=.flatpak-builder build-flatpak packaging/flatpak/io.github.nascencestudio.Goggles.yml
+#
+# After changing Cargo.lock: scripts/gen-cargo-sources.py
+id: io.github.nascencestudio.Goggles
+# GNOME runtime: it ships WebKitGTK 4.1, which only the sign-in window
+# (goggles-login) uses. The main binary needs nothing beyond libc and GL.
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: goggles
+
+finish-args:
+  # Display. X11 as well as Wayland, because many older Linux and Windows
+  # games are X11-only and inherit the sandbox.
+  - --socket=wayland
+  - --socket=x11
+  - --share=ipc
+  # Games: GPU, controllers (and other input devices), sound. `all` rather
+  # than `dri` + `input` so it installs on Flatpak < 1.16 (Ubuntu 24.04, Mint 22).
+  - --device=all
+  - --socket=pulseaudio
+  # GOG API, downloads and sign-in.
+  - --share=network
+  # Refresh token lives in the system keyring (Secret Service).
+  - --talk-name=org.freedesktop.secrets
+  # Host folders Goggles can see: where games are installed. ~/Games by
+  # default, or another drive (udisks mounts under /run/media; fstab ones
+  # usually under /mnt or /media). Nothing else in your home folder.
+  - --filesystem=~/Games:create
+  - --filesystem=/run/media
+  - --filesystem=/media
+  - --filesystem=/mnt
+  # Games that write straight into $HOME (saves, settings) get a private
+  # home under ~/.var/app instead of failing or touching the real one.
+  - --persist=.
+  # Windows games: 32-bit libraries, and Proton's shared-memory needs.
+  - --allow=multiarch
+  - --allow=per-app-dev-shm
+
+add-extensions:
+  # 32-bit runtime and GL drivers, for 32-bit Linux games and Proton.
+  org.freedesktop.Platform.Compat.i386:
+    directory: lib/i386-linux-gnu
+    version: '26.08'
+  org.freedesktop.Platform.Compat.i386.Debug:
+    directory: lib/debug/lib/i386-linux-gnu
+    version: '26.08'
+    no-autodownload: true
+  org.freedesktop.Platform.GL32:
+    directory: lib/i386-linux-gnu/GL
+    version: '1.4'
+    versions: 26.08;1.4
+    subdirectories: true
+    no-autodownload: true
+    autodelete: false
+    add-ld-path: lib
+    merge-dirs: vulkan/icd.d;glvnd/egl_vendor.d;egl/egl_external_platform.d;OpenCL/vendors;lib/dri;lib/d3d;lib/gbm;vulkan/explicit_layer.d;vulkan/implicit_layer.d
+    download-if: active-gl-driver
+    enable-if: active-gl-driver
+    autoprune-unless: active-gl-driver
+
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - /share/man
+  - '*.a'
+
+modules:
+  # Mount points for the 32-bit extensions above.
+  - name: compat-i386
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/i386-linux-gnu/GL /app/lib/debug/lib/i386-linux-gnu
+      - install -Dm644 -t /app/etc ld.so.conf
+    sources:
+      - type: inline
+        dest-filename: ld.so.conf
+        contents: |
+          /app/lib32
+          /app/lib/i386-linux-gnu
+
+  # Libraries older GOG Linux games expect from the system (they were built
+  # against Ubuntu) that the runtime doesn't have. Add more here as games
+  # report "error while loading shared libraries".
+  - name: libjpeg8
+    # libjpeg.so.8 (the runtime only has .so.62), e.g. GOG's ScummVM builds.
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DWITH_JPEG8=ON
+      - -DENABLE_STATIC=OFF
+      - -DWITH_TURBOJPEG=OFF
+      - -DWITH_TOOLS=OFF
+      - -DWITH_TESTS=OFF
+    cleanup:
+      - /bin
+      - /share/doc
+    sources:
+      - type: archive
+        url: https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz
+        sha256: c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f
+
+  - name: libmd
+    # Needed by libbsd.
+    config-opts:
+      - --disable-static
+    sources:
+      - type: archive
+        url: https://libbsd.freedesktop.org/releases/libmd-1.3.0.tar.xz
+        sha256: fc0f1eb6b6766470326f2c014693809190e67dba84274a6fbae9d4912d066706
+
+  - name: libbsd
+    # libbsd.so.0, e.g. for the libsndio GOG bundles with ScummVM.
+    config-opts:
+      - --disable-static
+    sources:
+      - type: archive
+        url: https://libbsd.freedesktop.org/releases/libbsd-0.12.2.tar.xz
+        sha256: b88cc9163d0c652aaf39a99991d974ddba1c3a9711db8f1b5838af2a14731014
+
+  - name: sdl12-compat
+    # libSDL-1.2.so.0 on top of the runtime's SDL2, for SDL 1.2-era ports.
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DSDL12TESTS=OFF
+    cleanup:
+      - /bin
+      - /share/aclocal
+    sources:
+      - type: archive
+        url: https://github.com/libsdl-org/sdl12-compat/releases/download/release-1.2.78/sdl12-compat-1.2.78.tar.gz
+        sha256: bdc5277cf3a8ae18c7493a7d4d0867c53439a9e5a661133dcf1f2eb0b9ddca4d
+
+  - name: glu
+    # libGLU.so.1, for older OpenGL games.
+    buildsystem: meson
+    config-opts:
+      - -Dgl_provider=glvnd
+    sources:
+      - type: archive
+        url: https://archive.mesa3d.org/glu/glu-9.0.3.tar.xz
+        sha256: bd43fe12f374b1192eb15fe20e45ff456b9bc26ab57f0eee919f96ca0f8a330f
+
+  # Boost, statically linked into innoextract and then cleaned up: only the
+  # libraries innoextract needs.
+  - name: boost
+    buildsystem: simple
+    build-commands:
+      - ./bootstrap.sh --prefix=/app --with-libraries=iostreams,filesystem,date_time,program_options
+      - ./b2 install -j${FLATPAK_BUILDER_N_JOBS} variant=release link=static threading=multi
+        cxxflags=-fPIC cflags=-fPIC
+    sources:
+      - type: archive
+        url: https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.bz2
+        sha256: 5c1d40cb8e19adbf740a4ec2da35b3e58f3f5804b1dce44deb53df72193cbc6c
+
+  # innoextract: unpacks GOG's Windows installers (no Wine needed). Upstream
+  # master, for the 2024-25 fixes for newer Inno Setup and GOG Galaxy installers.
+  - name: innoextract
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DUSE_STATIC_LIBS=OFF
+      - -DBoost_USE_STATIC_LIBS=ON
+    sources:
+      - type: archive
+        url: https://github.com/dscharrer/innoextract/archive/6e9e34ed0876014fdb46e684103ef8c3605e382e.tar.gz
+        sha256: 4d885b27e452dcb137a9d97736b19478447f172bcfed1aa98d80138e9a4c08ae
+      # Boost >= 1.89 no longer has a separate `system` library.
+      - type: shell
+        commands:
+          - sed -i '/^\tsystem$/d' CMakeLists.txt
+
+  # umu-launcher: runs Windows games with Proton. On first use it downloads
+  # the Steam Linux Runtime and UMU-Proton into the app's own data folder.
+  - name: umu-launcher
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 umu-run /app/bin/umu-run
+    sources:
+      - type: archive
+        url: https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher-1.4.4-zipapp.tar
+        sha256: eb590691841f7fad3fc3ad8fd5db4ccb87849fe7948e62b28ece7a4ee48cc851
+
+  # DevilutionX: native engine for Diablo and Hellfire, played with the GOG
+  # game data. Their menus never draw properly under Wine (Wine bug 59782).
+  # The source release has every dependency vendored (builds offline); the
+  # runtime's own SDL2, zlib and bzip2 are used instead where it has them, so
+  # they get the runtime's security updates (vendored SDL2 also doesn't build
+  # against the runtime's newer PipeWire).
+  # Discord rich presence and ZeroTier online play are left out; TCP/LAN
+  # multiplayer stays. License: Sustainable Use License (free non-commercial
+  # redistribution allowed; flatpak-builder installs its LICENSE.md under
+  # share/licenses).
+  - name: devilutionx
+    buildsystem: simple
+    build-commands:
+      - cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+        -DDISCORD_INTEGRATION=OFF -DDISABLE_ZERO_TIER=ON -DCMAKE_INSTALL_PREFIX=/app
+        -DDEVILUTIONX_SYSTEM_SDL2=ON -DDEVILUTIONX_SYSTEM_ZLIB=ON -DDEVILUTIONX_SYSTEM_BZIP2=ON
+      - cmake --build build
+      - install -Dm755 build/devilutionx /app/bin/devilutionx
+      - install -Dm644 dist/devilutionx.mpq /app/share/diasurgical/devilutionx/devilutionx.mpq
+    sources:
+      - type: archive
+        url: https://github.com/diasurgical/devilutionX/releases/download/1.5.5/devilutionx-src-fully-vendored.tar.xz
+        sha256: f42379cdf098a351a2020d9e6de1840c76e09113c792f73c6df34dec26818b04
+
+  - name: goggles
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/goggles/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo --offline build --release --locked
+      - install -Dm755 -t /app/bin target/release/goggles target/release/goggles-login
+      - install -Dm644 packaging/io.github.nascencestudio.Goggles.desktop
+        /app/share/applications/io.github.nascencestudio.Goggles.desktop
+      - install -Dm644 crates/goggles/assets/icon.png
+        /app/share/icons/hicolor/512x512/apps/io.github.nascencestudio.Goggles.png
+      - install -Dm644 packaging/io.github.nascencestudio.Goggles.metainfo.xml
+        /app/share/metainfo/io.github.nascencestudio.Goggles.metainfo.xml
+    sources:
+      # Local checkout. For Flathub this becomes a git source pinned to a tag.
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - build-flatpak
+          - .flatpak-builder
+          - repo
+      - cargo-sources.json

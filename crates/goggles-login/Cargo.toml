@@ -1,0 +1,16 @@
+[package]
+name = "goggles-login"
+description = "Goggles sign-in window: shows GOG's login page and prints the redirect URL"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+goggles-core = { version = "0.1.0", path = "../goggles-core" }
+tao = "0.38"
+url = "2.5.9"
+wry = "0.58"
+
+[lints]
+workspace = true

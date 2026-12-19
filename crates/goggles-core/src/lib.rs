@@ -1,0 +1,926 @@
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+//! goggles-core: everything a GOG client does, with no GUI dependency.
+//!
+//! The GUI shell talks only to [`Goggles`]. Every method takes plain IDs and
+//! enums, never paths, URLs or commands, so a compromised UI cannot steer the
+//! backend into touching arbitrary files or running arbitrary programs.
+
+/// Reverse-DNS application ID: the Wayland app id, desktop-file and icon
+/// name, and the Flatpak ID. Both binaries use it so they share one icon.
+pub const APP_ID: &str = "io.github.nascencestudio.Goggles";
+
+pub mod api;
+pub mod auth;
+pub mod config;
+pub mod covers;
+pub mod download;
+pub mod error;
+pub mod fsutil;
+pub mod gogscript;
+pub mod http;
+pub mod install;
+pub mod launch;
+pub mod sandbox;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Semaphore, oneshot};
+use tokio_util::sync::CancellationToken;
+
+pub use api::Account;
+use api::{GogClient, Installer, OwnedProduct, WorksOn};
+pub use config::{Paths, Runner, Settings, SettingsPatch};
+pub use error::{Error, Result};
+
+/// Callbacks from the core to the GUI. Implementations must be cheap and
+/// must not block.
+pub trait Events: Send + Sync + 'static {
+    fn job(&self, progress: &JobProgress);
+    fn library_changed(&self);
+    fn game_state(&self, id: u64, running: bool);
+    /// While a game starts: what is being set up first (e.g. a Proton
+    /// download on the first Windows launch). `None` once the game runs.
+    fn game_setup(&self, _id: u64, _note: Option<String>) {}
+    /// The game closed right after starting; `reason` is a short sentence.
+    fn game_failed(&self, _id: u64, _reason: String) {}
+}
+
+/// How a supervised process ended.
+enum Ended {
+    Exited(Option<std::process::ExitStatus>),
+    Killed,
+}
+
+/// A game that closes within this long of starting probably failed.
+const QUICK_EXIT: Duration = Duration::from_secs(10);
+/// Stop looking for umu's set-up messages after this long.
+const SETUP_WATCH: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Queued,
+    Preparing,
+    Downloading,
+    Installing,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JobProgress {
+    pub game_id: u64,
+    pub phase: Phase,
+    pub done: u64,
+    pub total: u64,
+    /// Bytes per second, smoothed.
+    pub speed: u64,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledGame {
+    pub id: u64,
+    pub title: String,
+    pub os: String,
+    pub version: Option<String>,
+    pub installer_id: String,
+    /// The install root at the time of install. Safety checks use this, so
+    /// changing the install folder later doesn't strand existing games.
+    #[serde(default)]
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub size: u64,
+    pub installed_at: u64,
+    #[serde(default)]
+    pub options: GameOptions,
+}
+
+/// Per-game compatibility switches for Windows games. Plain booleans: the
+/// UI can only flip them, never pass free-form values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameOptions {
+    /// Use WineD3D (OpenGL) instead of DXVK for Direct3D 8-11
+    /// (`PROTON_USE_WINED3D=1`). Helps some old games that draw oddly.
+    pub wined3d: bool,
+    /// Prefer the DirectX/sound wrapper DLLs the game ships with over
+    /// Wine's built-ins (see [`launch::native_overrides`]).
+    pub bundled_wrappers: bool,
+}
+
+impl Default for GameOptions {
+    fn default() -> Self {
+        GameOptions { wined3d: false, bundled_wrappers: true }
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct InstalledDb {
+    games: BTreeMap<u64, InstalledGame>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct LibraryCache {
+    fetched_at: u64,
+    games: Vec<OwnedProduct>,
+}
+
+/// What the UI shows for one game.
+#[derive(Debug, Clone, Serialize)]
+pub struct GameView {
+    pub id: u64,
+    pub title: String,
+    pub category: String,
+    pub platforms: WorksOn,
+    pub has_cover: bool,
+    pub installed: Option<InstalledView>,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstalledView {
+    pub os: String,
+    pub version: Option<String>,
+    pub size: u64,
+    pub path: String,
+    /// False if the game folder is gone, e.g. its drive isn't mounted.
+    pub available: bool,
+    pub options: GameOptions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryView {
+    pub games: Vec<GameView>,
+    pub fetched_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GameDetails {
+    pub id: u64,
+    pub title: String,
+    pub description: String,
+    pub installers: Vec<InstallerView>,
+    /// The installer we'd pick by default, if any is usable here.
+    pub recommended: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallerView {
+    pub id: String,
+    pub os: String,
+    pub language: String,
+    pub version: Option<String>,
+    pub size: u64,
+    pub usable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Capabilities {
+    pub innoextract: bool,
+    pub umu: bool,
+    pub wine: bool,
+}
+
+pub struct Goggles {
+    pub paths: Paths,
+    api: Arc<GogClient>,
+    covers: covers::CoverCache,
+    events: Arc<dyn Events>,
+    settings: RwLock<Settings>,
+    library: RwLock<LibraryCache>,
+    installed: Mutex<InstalledDb>,
+    jobs: Mutex<HashMap<u64, CancellationToken>>,
+    game_slots: Arc<Semaphore>,
+    running: Mutex<HashMap<u64, oneshot::Sender<()>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+fn read<T>(m: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    m.read().unwrap_or_else(PoisonError::into_inner)
+}
+fn write<T>(m: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    m.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Goggles {
+    pub fn new(paths: Paths, events: Arc<dyn Events>) -> Result<Arc<Self>> {
+        let http = http::client()?;
+        let settings = Settings::load(&paths);
+        let library: LibraryCache = fsutil::load_json_or_default(&paths.library_file());
+        let installed: InstalledDb = fsutil::load_json_or_default(&paths.installed_file());
+        let slots = settings.parallel_games as usize;
+        Ok(Arc::new(Goggles {
+            covers: covers::CoverCache::new(paths.covers_dir(), http.clone()),
+            api: GogClient::new(http, auth::TokenStore::new("goggles")),
+            events,
+            settings: RwLock::new(settings),
+            library: RwLock::new(library),
+            installed: Mutex::new(installed),
+            jobs: Mutex::new(HashMap::new()),
+            game_slots: Arc::new(Semaphore::new(slots)),
+            running: Mutex::new(HashMap::new()),
+            paths,
+        }))
+    }
+
+    // ---- session -------------------------------------------------------
+
+    pub async fn restore_session(&self) -> Result<bool> {
+        self.api.restore().await
+    }
+
+    pub async fn login_with_code(&self, code: &str) -> Result<Account> {
+        self.api.login_with_code(code).await?;
+        self.api.account().await
+    }
+
+    pub async fn account(&self) -> Result<Account> {
+        self.api.account().await
+    }
+
+    pub async fn logout(&self) -> Result<()> {
+        self.api.logout().await?;
+        *write(&self.library) = LibraryCache::default();
+        let _ = std::fs::remove_file(self.paths.library_file());
+        self.events.library_changed();
+        Ok(())
+    }
+
+    pub async fn is_signed_in(&self) -> bool {
+        self.api.is_signed_in().await
+    }
+
+    // ---- library -------------------------------------------------------
+
+    /// Instant: served from the on-disk cache.
+    pub fn library(&self) -> LibraryView {
+        let lib = read(&self.library);
+        let installed = lock(&self.installed);
+        let running = lock(&self.running);
+        let mut games: Vec<GameView> = lib
+            .games
+            .iter()
+            .map(|p| GameView {
+                id: p.id,
+                title: p.title.clone(),
+                category: p.category.clone(),
+                platforms: p.works_on,
+                has_cover: !p.image.is_empty(),
+                installed: installed.games.get(&p.id).map(installed_view),
+                running: running.contains_key(&p.id),
+            })
+            .collect();
+        // Installed games no longer in the library (e.g. refunded) stay visible.
+        for g in installed.games.values() {
+            if !lib.games.iter().any(|p| p.id == g.id) {
+                games.push(GameView {
+                    id: g.id,
+                    title: g.title.clone(),
+                    category: String::new(),
+                    platforms: WorksOn::default(),
+                    has_cover: false,
+                    installed: Some(installed_view(g)),
+                    running: running.contains_key(&g.id),
+                });
+            }
+        }
+        LibraryView {
+            games,
+            fetched_at: lib.fetched_at,
+        }
+    }
+
+    pub async fn refresh_library(&self) -> Result<LibraryView> {
+        let games = self.api.owned_games().await?;
+        let cache = LibraryCache {
+            fetched_at: auth::now(),
+            games,
+        };
+        fsutil::save_json(&self.paths.library_file(), &cache)?;
+        *write(&self.library) = cache;
+        self.events.library_changed();
+        Ok(self.library())
+    }
+
+    pub async fn cover(&self, id: u64) -> Result<Vec<u8>> {
+        let image = read(&self.library)
+            .games
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.image.clone())
+            .filter(|i| !i.is_empty())
+            .ok_or_else(|| Error::NotFound("cover".into()))?;
+        self.covers.get(&image).await
+    }
+
+    pub async fn details(&self, id: u64) -> Result<GameDetails> {
+        let p = self.api.product(id).await?;
+        let caps = self.capabilities();
+        let lang = read(&self.settings).language.clone();
+        let installers: Vec<InstallerView> = p
+            .downloads
+            .installers
+            .iter()
+            .map(|i| InstallerView {
+                id: i.id.clone(),
+                os: i.os.clone(),
+                language: if i.language_full.is_empty() {
+                    i.language.clone()
+                } else {
+                    i.language_full.clone()
+                },
+                version: i.version.clone(),
+                size: i.total_size,
+                usable: installer_usable(i, &caps),
+            })
+            .collect();
+        let recommended =
+            pick_installer(&p.downloads.installers, &lang, &caps).map(|i| i.id.clone());
+        let description = p
+            .description
+            .as_ref()
+            .and_then(|d| {
+                d.lead
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or(d.full.as_deref())
+            })
+            .map(|html| api::strip_placeholders(&api::html_to_text(html)))
+            .unwrap_or_default();
+        // Some products only have untranslated placeholder keys in GOG's
+        // store API; GamesDB (what GOG Galaxy uses) has the real text.
+        let description = if description.is_empty() {
+            self.api.gamesdb_summary(id).await.unwrap_or_else(|e| {
+                tracing::warn!("GamesDB summary for {id} unavailable: {e}");
+                None
+            }).unwrap_or_default()
+        } else {
+            description
+        };
+        Ok(GameDetails {
+            id: p.id,
+            title: p.title,
+            description,
+            installers,
+            recommended,
+        })
+    }
+
+    pub fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            innoextract: launch::which("innoextract").is_some(),
+            umu: launch::which("umu-run").is_some(),
+            wine: launch::which("wine").is_some(),
+        }
+    }
+
+    // ---- settings ------------------------------------------------------
+
+    pub fn settings(&self) -> Settings {
+        read(&self.settings).clone()
+    }
+
+    pub fn update_settings(&self, patch: SettingsPatch) -> Result<Settings> {
+        let mut s = write(&self.settings);
+        s.apply(patch);
+        s.save(&self.paths)?;
+        Ok(s.clone())
+    }
+
+    /// Only called by the shell with a folder the user picked in a native dialog.
+    pub fn set_install_root(&self, root: PathBuf) -> Result<Settings> {
+        if !root.is_absolute() {
+            return Err(Error::UnsafePath(root.display().to_string()));
+        }
+        std::fs::create_dir_all(&root)?;
+        let mut s = write(&self.settings);
+        s.install_root = root;
+        s.save(&self.paths)?;
+        Ok(s.clone())
+    }
+
+    // ---- install / uninstall ------------------------------------------
+
+    /// Queue an install. Returns immediately; progress arrives via [`Events`].
+    pub fn install(self: &Arc<Self>, id: u64, installer_id: Option<String>) -> Result<()> {
+        if lock(&self.installed).games.contains_key(&id) {
+            return Err(Error::Busy("already installed".into()));
+        }
+        let cancel = CancellationToken::new();
+        {
+            let mut jobs = lock(&self.jobs);
+            if jobs.contains_key(&id) {
+                return Err(Error::Busy("already downloading".into()));
+            }
+            jobs.insert(id, cancel.clone());
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            this.emit(id, Phase::Queued, 0, 0, 0, None);
+            let result = this.run_install(id, installer_id, &cancel).await;
+            lock(&this.jobs).remove(&id);
+            match result {
+                Ok(()) => {
+                    this.emit(id, Phase::Done, 0, 0, 0, None);
+                    this.events.library_changed();
+                }
+                Err(Error::Cancelled) => this.emit(id, Phase::Cancelled, 0, 0, 0, None),
+                Err(e) => {
+                    tracing::error!("install of {id} failed: {e}");
+                    this.emit(id, Phase::Failed, 0, 0, 0, Some(e.to_string()));
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn cancel(&self, id: u64) {
+        if let Some(c) = lock(&self.jobs).get(&id) {
+            c.cancel();
+        }
+    }
+
+    fn emit(
+        &self,
+        game_id: u64,
+        phase: Phase,
+        done: u64,
+        total: u64,
+        speed: u64,
+        message: Option<String>,
+    ) {
+        self.events.job(&JobProgress {
+            game_id,
+            phase,
+            done,
+            total,
+            speed,
+            message,
+        });
+    }
+
+    async fn run_install(
+        &self,
+        id: u64,
+        installer_id: Option<String>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let _slot = tokio::select! {
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            p = Arc::clone(&self.game_slots).acquire_owned() => p.map_err(|_| Error::Cancelled)?,
+        };
+        self.emit(id, Phase::Preparing, 0, 0, 0, None);
+
+        let product = self.api.product(id).await?;
+        let settings = self.settings();
+        let caps = self.capabilities();
+        let installer = match &installer_id {
+            Some(want) => product.downloads.installers.iter().find(|i| &i.id == want),
+            None => pick_installer(&product.downloads.installers, &settings.language, &caps),
+        }
+        .ok_or_else(|| {
+            Error::Install("no installer for this game can be used on this system".into())
+        })?
+        .clone();
+        if !installer_usable(&installer, &caps) {
+            return Err(Error::Install(match installer.os.as_str() {
+                "windows" => "installing Windows games needs innoextract".into(),
+                os => format!("{os} installers are not supported on this system"),
+            }));
+        }
+
+        let root = settings.install_root.clone();
+        // Only the default folder is created here. A chosen one is created
+        // when picked; if it's gone now, its drive is probably not mounted,
+        // and creating it would quietly fill the system drive instead.
+        if !root.is_dir() && root != Paths::default_install_root() {
+            return Err(Error::Install(format!(
+                "the install folder {} isn't there. If it's on another drive, check that the drive is mounted",
+                root.display()
+            )));
+        }
+        fsutil::create_private_dir(&root)?;
+        let key = fsutil::safe_file_name(&installer.id)
+            .ok_or_else(|| Error::UnsafePath(installer.id.clone()))?;
+        let dl_dir = root.join(".goggles-downloads").join(format!("{id}-{key}"));
+
+        // Progress reporter: samples the byte counter 4x a second.
+        let received = Arc::new(AtomicU64::new(0));
+        let total = installer
+            .files
+            .iter()
+            .map(|f| f.size)
+            .sum::<u64>()
+            .max(installer.total_size);
+        let reporter_stop = cancel.child_token();
+        let reporter = {
+            let received = Arc::clone(&received);
+            let stop = reporter_stop.clone();
+            let events = Arc::clone(&self.events);
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_millis(250));
+                let (mut last, mut last_t, mut speed) = (0u64, Instant::now(), 0f64);
+                loop {
+                    tokio::select! {
+                        _ = stop.cancelled() => break,
+                        _ = tick.tick() => {}
+                    }
+                    let now = received.load(Ordering::Relaxed);
+                    let dt = last_t.elapsed().as_secs_f64().max(1e-3);
+                    let inst = now.saturating_sub(last) as f64 / dt;
+                    speed = if speed == 0.0 {
+                        inst
+                    } else {
+                        speed * 0.8 + inst * 0.2
+                    };
+                    (last, last_t) = (now, Instant::now());
+                    events.job(&JobProgress {
+                        game_id: id,
+                        phase: Phase::Downloading,
+                        done: now,
+                        total,
+                        speed: speed as u64,
+                        message: None,
+                    });
+                }
+            })
+        };
+        let opts = download::DownloadOptions {
+            parallel_files: settings.parallel_files as usize,
+            require_checksums: settings.require_checksums,
+        };
+        let files =
+            download::download_installer(&self.api, &installer, &dl_dir, &opts, cancel, &received)
+                .await;
+        reporter_stop.cancel();
+        let _ = reporter.await;
+        let files = files?;
+        let first = files
+            .first()
+            .cloned()
+            .ok_or_else(|| Error::Install("installer has no files".into()))?;
+
+        // Install into a staging dir, then move into place.
+        self.emit(id, Phase::Installing, total, total, 0, None);
+        let staging = root
+            .join(".goggles-downloads")
+            .join(format!("{id}-staging"));
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging)?;
+        }
+        let log = self.paths.logs_dir().join(format!("{id}-install.log"));
+        let install_result = match installer.os.as_str() {
+            "linux" => {
+                let (src, dst) = (first.clone(), staging.clone());
+                tokio::task::spawn_blocking(move || install::extract_linux_installer(&src, &dst))
+                    .await?
+            }
+            "windows" => {
+                let inno = launch::which("innoextract")
+                    .ok_or_else(|| Error::Install("innoextract not found".into()))?;
+                install::extract_windows_installer(&inno, &first, &staging, &log).await
+            }
+            os => Err(Error::Install(format!("{os} installers are not supported"))),
+        };
+        if let Err(e) = install_result {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+        if cancel.is_cancelled() {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(Error::Cancelled);
+        }
+        let dir_name = fsutil::safe_dir_name(&product.title, id);
+        let final_dir = {
+            let (s, r) = (staging.clone(), root.clone());
+            tokio::task::spawn_blocking(move || install::finalize(&s, &r, &dir_name, id)).await??
+        };
+        let size = {
+            let d = final_dir.clone();
+            tokio::task::spawn_blocking(move || install::dir_size(&d)).await?
+        };
+
+        let record = InstalledGame {
+            id,
+            title: product.title.clone(),
+            os: installer.os.clone(),
+            version: installer.version.clone(),
+            installer_id: installer.id.clone(),
+            root: root.clone(),
+            path: final_dir,
+            size,
+            installed_at: auth::now(),
+            options: GameOptions::default(),
+        };
+        {
+            let mut db = lock(&self.installed);
+            db.games.insert(id, record);
+            fsutil::save_json(&self.paths.installed_file(), &*db)?;
+        }
+        if !settings.keep_installers {
+            let _ = tokio::fs::remove_dir_all(&dl_dir).await;
+        }
+        Ok(())
+    }
+
+    pub async fn uninstall(&self, id: u64) -> Result<()> {
+        if lock(&self.running).contains_key(&id) {
+            return Err(Error::Busy("quit the game before uninstalling it".into()));
+        }
+        let record = lock(&self.installed)
+            .games
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound("installed game".into()))?;
+        let root = self.record_root(&record);
+        tokio::task::spawn_blocking(move || install::remove_game_dir(&root, &record.path))
+            .await??;
+        let _ = std::fs::remove_dir_all(self.paths.prefixes_dir().join(id.to_string()));
+        {
+            let mut db = lock(&self.installed);
+            db.games.remove(&id);
+            fsutil::save_json(&self.paths.installed_file(), &*db)?;
+        }
+        self.events.library_changed();
+        Ok(())
+    }
+
+    // ---- launching -----------------------------------------------------
+
+    pub fn launch(self: &Arc<Self>, id: u64) -> Result<()> {
+        self.launch_task(id, None)
+    }
+
+    /// Other ways to start an installed Windows game (see
+    /// [`launch::windows_tasks`]). Empty for Linux games or on any error.
+    pub fn play_tasks(&self, id: u64) -> Vec<launch::PlayTaskInfo> {
+        let Some(record) = lock(&self.installed).games.get(&id).cloned() else { return Vec::new() };
+        if record.os == "linux" {
+            return Vec::new();
+        }
+        launch::windows_tasks(&record.path, id).unwrap_or_default()
+    }
+
+    /// Launch with a specific play task (`None` = the primary one).
+    pub fn launch_task(self: &Arc<Self>, id: u64, task: Option<usize>) -> Result<()> {
+        if lock(&self.running).contains_key(&id) {
+            return Err(Error::Busy("already running".into()));
+        }
+        let record = lock(&self.installed)
+            .games
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound("installed game".into()))?;
+        let root = self.record_root(&record);
+        if !fsutil::is_strictly_inside(&root, &record.path) {
+            return Err(Error::UnsafePath(record.path.display().to_string()));
+        }
+        if !record.path.is_dir() {
+            return Err(Error::Launch(format!(
+                "the game folder {} isn't there. If it's on another drive, check that the drive is mounted",
+                record.path.display()
+            )));
+        }
+        let spec = match record.os.as_str() {
+            "linux" => launch::native_linux_spec(&record.path)?,
+            _ => launch::windows_spec(&record.path, id, task)?,
+        };
+        // A game's own program must come from its folder. Engines (DevilutionX)
+        // come from Goggles' folder or PATH, never from game files; their
+        // working directory still has to be inside the game folder.
+        if spec.engine
+            && spec.cwd != record.path
+            && !fsutil::is_strictly_inside(&record.path, &spec.cwd)
+        {
+            return Err(Error::UnsafePath(spec.cwd.display().to_string()));
+        }
+        if !spec.engine && !fsutil::is_strictly_inside(&record.path, &spec.program) {
+            return Err(Error::UnsafePath(spec.program.display().to_string()));
+        }
+        let runner = if spec.windows {
+            launch::resolve_runner(self.settings().runner)
+        } else {
+            None
+        };
+        let prefix = self.paths.prefixes_dir().join(id.to_string());
+        let log = self.paths.logs_dir().join(format!("{id}.log"));
+        let log_file = std::fs::File::create(&log)?;
+        let mut game_cmd = launch::command(&spec, id, runner.as_ref(), &prefix, &log_file, record.options)?;
+        let umu = runner.as_ref().is_some_and(|r| r.is_umu);
+
+        // GOG's install-script registry values (where the game finds its
+        // data, default settings…), imported into the prefix once, and again
+        // whenever the script changes (e.g. after an update).
+        let mut registry = None;
+        if let (true, Some(r)) = (spec.windows, runner.as_ref())
+            && let Some(text) = gogscript::registry_file(&record.path, id)
+        {
+            use sha2::Digest;
+            let hash = hex::encode(&sha2::Sha256::digest(text.as_bytes())[..8]);
+            let marker = prefix.join(format!(".goggles-registry-{hash}"));
+            if !marker.exists() {
+                let reg_path = prefix.join("goggles-gog-script.reg");
+                std::fs::write(&reg_path, gogscript::utf16_bytes(&text))?;
+                registry = Some((launch::regedit_command(id, r, &prefix, &reg_path, &log_file)?, marker));
+            }
+        }
+
+        let (kill_tx, mut kill_rx) = oneshot::channel();
+        lock(&self.running).insert(id, kill_tx);
+        self.events.game_state(id, true);
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let launched = Instant::now();
+            let mut note: Option<String> = None;
+            let mut ended = Ended::Killed;
+            let mut started = None;
+            let mut go = true;
+            if let Some((mut cmd, marker)) = registry {
+                // On a first launch this is also where umu downloads Proton.
+                let mut reg_started = None;
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        let e = this.supervise(id, &mut child, &mut kill_rx, &log, umu, launched, &mut note, &mut reg_started).await;
+                        match e {
+                            Ended::Killed => go = false,
+                            Ended::Exited(Some(st)) if st.success() => {
+                                let _ = std::fs::write(&marker, b"");
+                            }
+                            Ended::Exited(st) => tracing::warn!("game {id}: registry import failed ({st:?})"),
+                        }
+                    }
+                    Err(e) => tracing::warn!("game {id}: registry import didn't start: {e}"),
+                }
+            }
+            if go {
+                match game_cmd.spawn() {
+                    Ok(mut child) => {
+                        // umu may first spend minutes downloading Proton; the
+                        // game only counts as started once umu hands over to it.
+                        started = (!umu).then_some(Instant::now());
+                        ended = this.supervise(id, &mut child, &mut kill_rx, &log, umu, launched, &mut note, &mut started).await;
+                    }
+                    Err(e) => {
+                        lock(&this.running).remove(&id);
+                        this.events.game_state(id, false);
+                        this.events.game_failed(id, format!("it couldn't be started ({e})"));
+                        return;
+                    }
+                }
+            }
+            if note.is_some() {
+                this.events.game_setup(id, None);
+            }
+            lock(&this.running).remove(&id);
+            this.events.game_state(id, false);
+            // Killed by the user never counts.
+            let Ended::Exited(status) = ended else { return };
+            if let Some(s) = status {
+                tracing::info!("game {id} exited: {s}");
+            }
+            let quick = started.is_some_and(|t| t.elapsed() < QUICK_EXIT) || (umu && started.is_none() && status.is_some());
+            if quick {
+                let log = log.clone();
+                if let Ok(reason) = tokio::task::spawn_blocking(move || launch::quick_exit_reason(&log, status)).await {
+                    this.events.game_failed(id, reason);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Wait for a launched process, or kill it when asked. While umu sets
+    /// up (and until `started` is set), its log is read for progress notes.
+    /// The log is read, not piped through us, so games outlive Goggles.
+    #[allow(clippy::too_many_arguments)]
+    async fn supervise(
+        &self,
+        id: u64,
+        child: &mut tokio::process::Child,
+        kill_rx: &mut oneshot::Receiver<()>,
+        log: &std::path::Path,
+        watch_setup: bool,
+        launched: Instant,
+        note: &mut Option<String>,
+        started: &mut Option<Instant>,
+    ) -> Ended {
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tokio::select! {
+                status = child.wait() => return Ended::Exited(status.ok()),
+                _ = &mut *kill_rx => {
+                    let _ = child.kill().await;
+                    return Ended::Killed;
+                }
+                _ = tick.tick(), if watch_setup && started.is_none() && launched.elapsed() < SETUP_WATCH => {
+                    let log = log.to_path_buf();
+                    let next = match tokio::task::spawn_blocking(move || launch::umu_setup(&log)).await {
+                        Ok(launch::UmuSetup::Busy(msg)) => Some(msg),
+                        Ok(launch::UmuSetup::Started) => {
+                            *started = Some(Instant::now());
+                            None
+                        }
+                        _ => None,
+                    };
+                    if next != *note {
+                        *note = next;
+                        self.events.game_setup(id, note.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_root(&self, record: &InstalledGame) -> PathBuf {
+        if record.root.as_os_str().is_empty() {
+            self.settings().install_root
+        } else {
+            record.root.clone()
+        }
+    }
+
+    pub fn stop(&self, id: u64) {
+        if let Some(tx) = lock(&self.running).remove(&id) {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Change a game's compatibility switches; they apply from the next launch.
+    pub fn set_game_options(&self, id: u64, options: GameOptions) -> Result<()> {
+        {
+            let mut db = lock(&self.installed);
+            let game = db.games.get_mut(&id).ok_or_else(|| Error::NotFound("installed game".into()))?;
+            game.options = options;
+            fsutil::save_json(&self.paths.installed_file(), &*db)?;
+        }
+        self.events.library_changed();
+        Ok(())
+    }
+
+    /// The game's output log (written on every launch).
+    pub fn log_file(&self, id: u64) -> PathBuf {
+        self.paths.logs_dir().join(format!("{id}.log"))
+    }
+
+    pub fn install_dir(&self, id: u64) -> Option<PathBuf> {
+        lock(&self.installed).games.get(&id).map(|g| g.path.clone())
+    }
+
+    pub fn active_jobs(&self) -> Vec<u64> {
+        lock(&self.jobs).keys().copied().collect()
+    }
+}
+
+fn installed_view(g: &InstalledGame) -> InstalledView {
+    InstalledView {
+        os: g.os.clone(),
+        version: g.version.clone(),
+        size: g.size,
+        path: g.path.display().to_string(),
+        available: g.path.is_dir(),
+        options: g.options,
+    }
+}
+
+fn installer_usable(i: &Installer, caps: &Capabilities) -> bool {
+    match i.os.as_str() {
+        "linux" => cfg!(target_os = "linux"),
+        "windows" => caps.innoextract,
+        _ => false,
+    }
+}
+
+/// Native Linux first, then Windows; preferred language, then English, then any.
+fn pick_installer<'a>(
+    all: &'a [Installer],
+    lang: &str,
+    caps: &Capabilities,
+) -> Option<&'a Installer> {
+    let score = |i: &Installer| {
+        let os = match i.os.as_str() {
+            "linux" => 2,
+            "windows" => 1,
+            _ => 0,
+        };
+        let l = if i.language == lang {
+            2
+        } else if i.language == "en" {
+            1
+        } else {
+            0
+        };
+        (os, l)
+    };
+    all.iter()
+        .filter(|i| installer_usable(i, caps))
+        .max_by_key(|i| score(i))
+}

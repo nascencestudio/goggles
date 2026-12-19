@@ -1,0 +1,6 @@
+/target
+# Flatpak build output and caches
+/build-flatpak
+/.flatpak-builder
+/repo
+*.flatpak

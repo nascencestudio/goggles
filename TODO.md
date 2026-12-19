@@ -1,0 +1,114 @@
+# TODO
+
+## Packaging & distribution (next up)
+
+Plan agreed 2026-12-13: **Flatpak first** (covers Bazzite, SteamOS, Ubuntu, Pop!_OS,
+Fedora, Mint), **AUR** for Arch-family, optional `.deb`/`.rpm` on GitHub Releases.
+2026-12-14: sign-in window split into its own binary, `goggles-login` (the only part
+linking WebKitGTK); main `goggles` links only libc. Without `goggles-login`/WebKit, sign-in
+falls back to the user's browser + clipboard pickup. So an **AppImage** is now easy.
+
+- [ ] User to try the new sign-in window and the browser fallback
+- [ ] Every package must ship `goggles-login` **next to** `goggles` (it's only looked up there)
+
+Decisions needed before starting:
+- [x] App ID: `io.github.nascencestudio.Goggles` (decided 2026-12-14; `goggles_core::APP_ID`)
+- [x] Windows-game support: **in the first Flatpak release** (decided 2026-12-14)
+- [x] License: GPL-3.0-or-later (decided 2026-12-14; LICENSE added)
+
+Flatpak:
+- [x] Switch the app id to the reverse-DNS ID; desktop file and icon renamed to match
+      (`goggles-login` uses the same id). Config dir and keyring service stay `goggles`.
+- [x] Manifest: `packaging/flatpak/io.github.nascencestudio.Goggles.yml` (GNOME 51 runtime; builds + installs)
+- [x] Permissions: wayland+x11 (games), dri, input, pulseaudio, network, secrets, `~/Games`,
+      `--persist=.` (games' home writes stay private), multiarch, per-app-dev-shm
+- [x] `--device=all` (decided 2026-12-14: installs on Flatpak < 1.16 too)
+- [x] Other drives: `/run/media`, `/media`, `/mnt` granted; a picked portal path
+      (`/run/user/…/doc/…`) is turned back into the real path (`sandbox.rs`), or the user is
+      told the `flatpak override` command
+- [x] Compat libs for older GOG Linux games: libjpeg.so.8, libbsd/libmd, SDL 1.2 (sdl12-compat),
+      GLU. Add more as games report missing libraries (64-bit only so far)
+- [ ] 32-bit versions of the compat libs, if 32-bit Linux games need them
+- [x] innoextract (upstream master 6e9e34e, 1.10-dev) + static Boost 1.92 built in
+- [x] Windows games: umu-launcher 1.4.4 zipapp built in (it downloads Proton + Steam
+      Runtime itself on first use); Compat.i386 + GL32 extensions added
+- [ ] Test in the Flatpak: a Linux game, a 32-bit Linux game, a Windows game via umu,
+      sign-in window, keyring restore (Beneath a Steel Sky: libs now resolve, needs a play test)
+- [x] Offline Rust build: `scripts/gen-cargo-sources.py` → `packaging/flatpak/cargo-sources.json`
+      (rerun when Cargo.lock changes)
+- [x] AppStream metainfo (validates)
+- [ ] Screenshots in the metainfo (Flathub requirement)
+- [ ] Publish github.com/nascencestudio/goggles (linter checks the URL); switch the manifest
+      source from `dir` to a git tag
+- [ ] (On hold, 2026-12-18: user isn't aiming for wide reach; GitHub Releases first.)
+      Submit to Flathub. **Flathub's Generative AI policy (Sept 2026) applies**: disclose the
+      AI-written code/docs/packaging (README "How Goggles is made"); the **Flathub manifest
+      must contain no AI-written content, even disclosed**, so the user writes it by hand
+      (packaging/flatpak/ stays for local + GitHub Releases builds); the user opens the PR and
+      writes its description and reviewer replies, with no AI. Reviewers may still reject it
+      for the amount of AI code. Fallback: `.flatpak` bundle on GitHub Releases
+
+Other channels:
+- [ ] AppImage on GitHub Releases (static type2 runtime; zsync update info). Bundle
+      `goggles-login` but use the **system** WebKit (no bundling); browser fallback otherwise
+- [ ] AUR `PKGBUILD` (depends: `webkit2gtk-4.1`; optdepends: `innoextract`, `umu-launcher`, `wine`)
+- [ ] `.deb` (cargo-deb) and `.rpm` (cargo-generate-rpm), built on the **oldest**
+      supported distro (e.g. Ubuntu 22.04 container) so the C library version works everywhere
+- [ ] GitHub Actions: test + clippy on push; build Flatpak/packages on tags; attach to Releases
+
+Housekeeping:
+- [ ] Font Awesome attribution in the About/README (CC BY 4.0) is in place; keep it in packages
+- [ ] Use "for GOG" wording only; no GOG logo
+- [ ] README note: uses the GOG Galaxy public client ID, like every third-party client
+
+## Features not built yet
+- [ ] Game updates/patches (compare installed version with the API's)
+- [ ] DLC management
+- [ ] Extras/goodies downloads
+- [ ] Cloud saves
+- [ ] macOS installers
+
+## Small polish
+- [x] Launch menu next to Play: every launchable task from the GOG manifest (skip launchers,
+      start expansions directly, e.g. Diablo / Hellfire)
+- [x] Game folder missing (drive not mounted): grey dot, warning, "Remove from library";
+      installs refuse a missing non-default install folder instead of creating it
+- [ ] Remember the last-used launch task per game?
+- [x] GOG install scripts (`goggame-<id>.script`): `setRegistry` actions imported into the
+      Wine prefix before launch (once per script version; HKCU/HKLM `Software\` only, HKLM
+      mirrored to Wow6432Node). Fixes Diablo's "insert the CD" (DiabloInstall/DiabloCD)
+- [x] Wrapper DLLs bundled next to a Windows game (ddraw, d3d8/9, dinput, dsound, winmm)
+      are preferred over Wine's built-ins via WINEDLLOVERRIDES (Diablo/Hellfire white screen)
+- [x] Play skips GOG's launcher when the primary task is category `launcher` and a `game`
+      task exists (Diablo's DiabloLauncher.exe exits silently under Proton)
+- [x] Per-game Compatibility switches (Windows games): bundled DirectX wrapper on/off,
+      WineD3D instead of DXVK. Stored in installed.json
+- [x] Diablo (DX)/Hellfire: menu redraw glitches (solved with DevilutionX, below) (white box top-left, pentagrams not animating,
+      stale highlight) with GOG's d3d9 ddraw wrapper. WineD3D did NOT fix it (2026-12-15).
+      Next ideas: dxcfg.exe/dxcfg.ini options (presentation=, display=), cnc-ddraw instead of
+      GOG's wrapper, DXVK d3d9 options via dxvk.conf (e.g. d3d9.deferSurfaceCreation), or
+      DevilutionX (the open-source Diablo engine) as a native option.
+      2026-12-18: GOG wrapper's dxcfg.ini keys: presentation=application|windowed|fullscreen,
+      vsync=application|enabled|disabled, scaling=fit|integer, display=desktop|application|WxH@Hz.
+      2026-12-18 RESULT: not fixable via Wine. Wine bug 59782 (open, May 2026): the menu
+      only repaints where touched; renderer-independent. Tried and failed: dxcfg
+      presentation=windowed, root-folder Diablo.exe, cnc-ddraw 7.1 (fullscreen + windowed GL),
+      PROTON_NO_NTSYNC, PROTON_ENABLE_WAYLAND, virtual desktop (X BadWindow), GE-Proton10-34.
+      Everything reverted; GOG's ddraw.dll restored.
+- [x] **DevilutionX for Diablo/Hellfire** (GOG id 1412601690), decided 2026-12-18: built
+      from source into the Flatpak (1.5.5 vendored tarball; no Discord, no ZeroTier).
+      `launch.rs` engine tasks: Play = "Diablo (DevilutionX)" (`--diablo --data-dir <root>`),
+      "Hellfire (DevilutionX)" runs with cwd `hellfire/` (it also searches PWD for the MPQs).
+      GOG's Wine tasks stay in the menu. Binary: next to `goggles`, else PATH.
+- [x] Play-tested from the installed Flatpak: Diablo plays well (2026-12-18)
+- [x] Hellfire (DevilutionX) plays well from the Flatpak (2026-12-18)
+- [ ] AUR PKGBUILD: optdepends `devilutionx`
+- [ ] `Execute` script actions (redistributables, `directplay.cmd` "as admin") are skipped
+      on purpose; revisit only if a game needs one (e.g. DirectPlay for LAN multiplayer)
+- [x] Proton first-launch download shown in the details panel (umu log lines)
+- [x] Games that close within 10 s of starting: toast + reason (missing library / exit code)
+      + "Open log" button
+- [ ] "Games at once" setting needs a restart (semaphore size is fixed at startup)
+- [ ] Card hover tooltip shows the title even when it isn't truncated
+- [ ] Download progress can read slightly past 100% (GOG's API rounds sizes to whole MiB)
+ 

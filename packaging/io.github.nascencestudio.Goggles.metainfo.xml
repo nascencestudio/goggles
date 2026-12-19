@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nascencestudio.Goggles</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Goggles</name>
+  <summary>Fast, secure client for your GOG game library</summary>
+  <developer id="io.github.nascencestudio">
+    <name>Nascence Studio</name>
+  </developer>
+
+  <description>
+    <p>
+      Goggles is a native desktop client for your GOG library: browse your games,
+      download and install them, and launch them, with a focus on speed and security.
+    </p>
+    <ul>
+      <li>Native app with no web UI, so it starts fast and stays light</li>
+      <li>Every download is verified against GOG's checksums before install</li>
+      <li>Linux installers are unpacked safely, never executed</li>
+      <li>Windows games run with Proton, set up automatically on first use</li>
+      <li>Your session is kept in the system keyring; Goggles never sees your password</li>
+    </ul>
+    <p>
+      Goggles is an unofficial client for GOG. It is not affiliated with or endorsed
+      by GOG sp. z o.o.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.nascencestudio.Goggles.desktop</launchable>
+  <url type="homepage">https://github.com/nascencestudio/goggles</url>
+  <url type="bugtracker">https://github.com/nascencestudio/goggles/issues</url>
+  <url type="vcs-browser">https://github.com/nascencestudio/goggles</url>
+
+  <!-- TODO before Flathub: screenshots are required. -->
+
+  <categories>
+    <category>Game</category>
+  </categories>
+  <keywords>
+    <keyword>GOG</keyword>
+    <keyword>games</keyword>
+    <keyword>library</keyword>
+    <keyword>launcher</keyword>
+  </keywords>
+
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <content_rating type="oars-1.1">
+    <content_attribute id="money-purchasing">none</content_attribute>
+  </content_rating>
+
+  <branding>
+    <color type="primary" scheme_preference="dark">#121418</color>
+  </branding>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-14">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>
