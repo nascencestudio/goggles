@@ -61,7 +61,7 @@ Other channels:
 - [x] Release workflow (2026-12-19, .github/workflows/release.yml): tag vX.Y.Z -> Flatpak bundle +
       AppImage (built on Ubuntu 22.04, pinned type2 runtime) -> **draft** release with SHA256SUMS
       and build provenance. Tag must match Cargo.toml + metainfo. Manual run = artifacts only
-- [ ] First manual run of the release workflow passes; then tag v0.1.0
+- [x] Manual runs pass (Flatpak ~17 min, AppImage ~6 min); v0.1.0 tagged 2026-12-19
 - [ ] AppImage zsync update info (optional)
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)
