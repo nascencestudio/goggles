@@ -424,7 +424,8 @@ impl GogglesApp {
             match action {
                 Action::Select(id) => {
                     self.selected = Some(id);
-                    if self.account.is_some() && !matches!(self.details.get(&id), Some(DetailState::Ready(_) | DetailState::Loading)) {
+                    // Signed out, installed games still get their saved description.
+                    if !matches!(self.details.get(&id), Some(DetailState::Ready(_) | DetailState::Loading)) {
                         self.details.insert(id, DetailState::Loading);
                         self.spawn(move |core| async move { Msg::Details(id, core.details(id).await.map_err(s)) });
                     }

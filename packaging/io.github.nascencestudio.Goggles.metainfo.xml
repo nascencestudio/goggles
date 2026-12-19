@@ -33,7 +33,16 @@
   <url type="bugtracker">https://github.com/nascencestudio/goggles/issues</url>
   <url type="vcs-browser">https://github.com/nascencestudio/goggles</url>
 
-  <!-- TODO before Flathub: screenshots are required. -->
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/nascencestudio/goggles/main/packaging/screenshots/library.png</image>
+      <caption>Your library, with a game's details and launch options</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/nascencestudio/goggles/main/packaging/screenshots/settings.png</image>
+      <caption>Settings</caption>
+    </screenshot>
+  </screenshots>
 
   <categories>
     <category>Game</category>

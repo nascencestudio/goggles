@@ -37,8 +37,8 @@ Flatpak:
 - [x] Offline Rust build: `scripts/gen-cargo-sources.py` → `packaging/flatpak/cargo-sources.json`
       (rerun when Cargo.lock changes)
 - [x] AppStream metainfo (validates)
-- [ ] Screenshots in the metainfo (Flathub requirement)
-- [ ] Publish github.com/nascencestudio/goggles (linter checks the URL); switch the manifest
+- [x] Screenshots in the metainfo + README (packaging/screenshots/, 2026-12-18)
+- [x] Published github.com/nascencestudio/goggles (2026-12-18). Still to do: switch the manifest
       source from `dir` to a git tag
 - [ ] (On hold, 2026-12-18: user isn't aiming for wide reach; GitHub Releases first.)
       Submit to Flathub. **Flathub's Generative AI policy (Sept 2026) applies**: disclose the

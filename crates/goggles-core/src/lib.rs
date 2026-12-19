@@ -100,6 +100,12 @@ pub struct InstalledGame {
     pub installed_at: u64,
     #[serde(default)]
     pub options: GameOptions,
+    /// Cover image base and description, kept so installed games still look
+    /// right when signed out. Refreshed from GOG while signed in.
+    #[serde(default)]
+    pub image: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 /// Per-game compatibility switches for Windows games. Plain booleans: the
@@ -287,7 +293,7 @@ impl Goggles {
                     title: g.title.clone(),
                     category: String::new(),
                     platforms: WorksOn::default(),
-                    has_cover: false,
+                    has_cover: !g.image.is_empty(),
                     installed: Some(installed_view(g)),
                     running: running.contains_key(&g.id),
                 });
@@ -306,7 +312,25 @@ impl Goggles {
             games,
         };
         fsutil::save_json(&self.paths.library_file(), &cache)?;
+        self.sync_installed(|g| {
+            let image = cache.games.iter().find(|p| p.id == g.id).map(|p| &p.image)?;
+            (!image.is_empty() && *image != g.image).then(|| g.image = image.clone())
+        })?;
         *write(&self.library) = cache;
+        // Installed games without a saved description get one now, so it's
+        // there when signed out. Only once per game; failures are retried
+        // on the next refresh.
+        let missing: Vec<u64> = lock(&self.installed)
+            .games
+            .values()
+            .filter(|g| g.description.is_empty())
+            .map(|g| g.id)
+            .collect();
+        for id in missing {
+            if let Err(e) = self.details(id).await {
+                tracing::warn!("couldn't save the description of {id}: {e}");
+            }
+        }
         self.events.library_changed();
         Ok(self.library())
     }
@@ -318,11 +342,55 @@ impl Goggles {
             .find(|p| p.id == id)
             .map(|p| p.image.clone())
             .filter(|i| !i.is_empty())
+            .or_else(|| lock(&self.installed).games.get(&id).map(|g| g.image.clone()).filter(|i| !i.is_empty()))
             .ok_or_else(|| Error::NotFound("cover".into()))?;
         self.covers.get(&image).await
     }
 
+    /// A game's details from GOG. Signed out, or if GOG can't be reached, an
+    /// installed game falls back to what was saved last time (no installers).
     pub async fn details(&self, id: u64) -> Result<GameDetails> {
+        let live = if self.api.is_signed_in().await {
+            self.live_details(id).await
+        } else {
+            Err(Error::NotFound("signed out".into()))
+        };
+        match live {
+            Ok(d) => {
+                self.sync_installed(|g| {
+                    (g.id == id && !d.description.is_empty() && g.description != d.description)
+                        .then(|| g.description = d.description.clone())
+                })?;
+                Ok(d)
+            }
+            Err(e) => {
+                let saved = lock(&self.installed).games.get(&id).map(|g| GameDetails {
+                    id,
+                    title: g.title.clone(),
+                    description: g.description.clone(),
+                    installers: Vec::new(),
+                    recommended: None,
+                });
+                saved.ok_or(e)
+            }
+        }
+    }
+
+    /// Apply `f` to every installed game and save if any call returned
+    /// `Some(())` (i.e. changed something).
+    fn sync_installed(&self, mut f: impl FnMut(&mut InstalledGame) -> Option<()>) -> Result<()> {
+        let mut db = lock(&self.installed);
+        let mut changed = false;
+        for g in db.games.values_mut() {
+            changed |= f(g).is_some();
+        }
+        if changed {
+            fsutil::save_json(&self.paths.installed_file(), &*db)?;
+        }
+        Ok(())
+    }
+
+    async fn live_details(&self, id: u64) -> Result<GameDetails> {
         let p = self.api.product(id).await?;
         let caps = self.capabilities();
         let lang = read(&self.settings).language.clone();
@@ -620,6 +688,13 @@ impl Goggles {
             size,
             installed_at: auth::now(),
             options: GameOptions::default(),
+            image: read(&self.library)
+                .games
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.image.clone())
+                .unwrap_or_default(),
+            description: String::new(),
         };
         {
             let mut db = lock(&self.installed);
