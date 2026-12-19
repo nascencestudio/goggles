@@ -58,7 +58,11 @@ Other channels:
 - [x] GitHub Actions CI (2026-12-19): fmt, clippy (-D warnings), tests, release build, cargo-deny
       (advisories/licenses/sources; policy in deny.toml), weekly re-check; actions pinned by SHA.
       Dependabot (weekly, grouped). SECURITY.md (user must enable private vulnerability reporting)
-- [ ] Release workflow on tags: build Flatpak bundle / AppImage, attach to GitHub Releases
+- [x] Release workflow (2026-12-19, .github/workflows/release.yml): tag vX.Y.Z -> Flatpak bundle +
+      AppImage (built on Ubuntu 22.04, pinned type2 runtime) -> **draft** release with SHA256SUMS
+      and build provenance. Tag must match Cargo.toml + metainfo. Manual run = artifacts only
+- [ ] First manual run of the release workflow passes; then tag v0.1.0
+- [ ] AppImage zsync update info (optional)
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)
 
