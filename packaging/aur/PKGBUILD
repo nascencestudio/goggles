@@ -1,0 +1,58 @@
+# Maintainer: nascencestudio <nascencestudio@users.noreply.github.com>
+#
+# After tagging a release: bump pkgver, reset pkgrel=1, then
+#   updpkgsums && makepkg --printsrcinfo > .SRCINFO
+pkgname=goggles
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A fast, security-first, unofficial client for GOG'
+arch=('x86_64' 'aarch64')
+url='https://github.com/nascencestudio/goggles'
+license=('GPL-3.0-or-later')
+# goggles itself needs only glibc; goggles-login (the sign-in window) uses
+# WebKitGTK. The Secret Service (e.g. GNOME Keyring, KWallet) stores sign-in.
+depends=('glibc' 'gcc-libs' 'webkit2gtk-4.1' 'gtk3' 'glib2')
+makedepends=('cargo')
+optdepends=(
+  'innoextract: install Windows games without Wine'
+  'umu-launcher: play Windows games with Proton'
+  'wine: play Windows games without Proton'
+  'dosbox-staging: better picture and speed for DOS games (AUR)'
+  'devilutionx: play Diablo and Hellfire natively (AUR)'
+)
+options=('!lto')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP') # set with updpkgsums once the tag exists
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  # Keep the build folder path out of the binary.
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build"
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  local id=io.github.nascencestudio.Goggles
+  # goggles-login must sit next to goggles: it is only looked up there.
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/goggles target/release/goggles-login
+  install -Dm644 "packaging/$id.desktop" "$pkgdir/usr/share/applications/$id.desktop"
+  install -Dm644 "packaging/$id.metainfo.xml" "$pkgdir/usr/share/metainfo/$id.metainfo.xml"
+  install -Dm644 crates/goggles/assets/icon.png \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/$id.png"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+}

@@ -77,9 +77,11 @@ jobs:
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder
           flatpak run org.flatpak.Builder --version
 
+      # flatpak-builder installs the SDK through a D-Bus session, which a
+      # headless runner doesn't have: start a private one.
       - name: Build
         run: |
-          flatpak run org.flatpak.Builder --user --install-deps-from=flathub \
+          dbus-run-session -- flatpak run org.flatpak.Builder --user --install-deps-from=flathub \
             --force-clean --disable-rofiles-fuse --repo=repo \
             --state-dir=.flatpak-builder build-flatpak \
             packaging/flatpak/${APP_ID}.yml
