@@ -23,7 +23,7 @@ pub mod install;
 pub mod launch;
 pub mod sandbox;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -215,6 +215,9 @@ pub struct Goggles {
     jobs: Mutex<HashMap<u64, CancellationToken>>,
     game_slots: Arc<Semaphore>,
     running: Mutex<HashMap<u64, oneshot::Sender<()>>>,
+    /// What the account owned at the last library refresh, to count new
+    /// purchases against (see `new_purchases`).
+    owned_at_refresh: Mutex<Option<HashSet<u64>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -244,6 +247,7 @@ impl Goggles {
             jobs: Mutex::new(HashMap::new()),
             game_slots: Arc::new(Semaphore::new(slots)),
             running: Mutex::new(HashMap::new()),
+            owned_at_refresh: Mutex::new(None),
             paths,
         }))
     }
@@ -266,6 +270,7 @@ impl Goggles {
     pub async fn logout(&self) -> Result<()> {
         self.api.logout().await?;
         *write(&self.library) = LibraryCache::default();
+        *lock(&self.owned_at_refresh) = None;
         let _ = std::fs::remove_file(self.paths.library_file());
         self.events.library_changed();
         Ok(())
@@ -316,7 +321,17 @@ impl Goggles {
     }
 
     pub async fn refresh_library(&self) -> Result<LibraryView> {
-        let games = self.api.owned_games().await?;
+        let (games, ids) =
+            futures_util::future::join(self.api.owned_games(), self.api.owned_ids()).await;
+        let games = games?;
+        // Without the ID list the next purchase check sets it instead.
+        *lock(&self.owned_at_refresh) = match ids {
+            Ok(ids) => Some(ids.into_iter().collect()),
+            Err(e) => {
+                tracing::warn!("couldn't list owned IDs: {e}");
+                None
+            }
+        };
         let cache = LibraryCache {
             fetched_at: auth::now(),
             games,
@@ -347,6 +362,14 @@ impl Goggles {
         }
         self.events.library_changed();
         Ok(self.library())
+    }
+
+    /// How many things were bought since the last library refresh. One
+    /// small request; the library itself is left alone until a refresh.
+    pub async fn new_purchases(&self) -> Result<usize> {
+        let now = self.api.owned_ids().await?;
+        let mut base = lock(&self.owned_at_refresh);
+        Ok(count_new(&mut base, now))
     }
 
     pub async fn cover(&self, id: u64) -> Result<Vec<u8>> {
@@ -1057,6 +1080,23 @@ impl Goggles {
     }
 }
 
+/// IDs in `now` that weren't owned at the last refresh. With no list from a
+/// refresh yet, `now` becomes the list and nothing counts as new. Refunds
+/// (IDs that went away) are ignored.
+fn count_new(base: &mut Option<HashSet<u64>>, now: Vec<u64>) -> usize {
+    match base {
+        Some(base) => now
+            .into_iter()
+            .collect::<HashSet<_>>()
+            .difference(base)
+            .count(),
+        None => {
+            *base = Some(now.into_iter().collect());
+            0
+        }
+    }
+}
+
 fn installed_view(g: &InstalledGame) -> InstalledView {
     InstalledView {
         os: g.os.clone(),
@@ -1100,4 +1140,20 @@ fn pick_installer<'a>(
     all.iter()
         .filter(|i| installer_usable(i, caps))
         .max_by_key(|i| score(i))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_purchases_are_counted_against_the_last_refresh() {
+        let mut base = None;
+        // First check without a refresh: sets the list, nothing is new.
+        assert_eq!(count_new(&mut base, vec![1, 2]), 0);
+        // Two bought (one listed twice), one refunded.
+        assert_eq!(count_new(&mut base, vec![2, 3, 4, 4]), 2);
+        // Still counted against the refresh, not the last check.
+        assert_eq!(count_new(&mut base, vec![1, 2, 3, 4]), 2);
+    }
 }

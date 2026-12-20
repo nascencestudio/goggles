@@ -162,6 +162,20 @@ impl GogClient {
         })
     }
 
+    /// IDs of everything the account owns, games and DLC alike. A small,
+    /// single request: used to notice new purchases without fetching the
+    /// whole library.
+    pub async fn owned_ids(&self) -> Result<Vec<u64>> {
+        #[derive(Deserialize)]
+        struct Owned {
+            owned: Vec<u64>,
+        }
+        let o: Owned = self
+            .get_json(url("https://embed.gog.com/user/data/games")?)
+            .await?;
+        Ok(o.owned)
+    }
+
     /// Every game the user owns. Page 1 tells us the page count; the rest are
     /// fetched concurrently.
     pub async fn owned_games(&self) -> Result<Vec<OwnedProduct>> {

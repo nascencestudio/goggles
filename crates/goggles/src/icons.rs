@@ -5,6 +5,8 @@
 // Solid
 pub const CHECK_CIRCLE: &str = "\u{f058}";
 pub const DOWNLOAD: &str = "\u{f019}";
+/// arrow-up-right-from-square: opens outside Goggles (browser, file manager).
+pub const EXTERNAL_LINK: &str = "\u{f08e}";
 pub const FOLDER_OPEN: &str = "\u{f07c}";
 pub const GAMEPAD: &str = "\u{f11b}";
 pub const GEAR: &str = "\u{f013}";
@@ -61,6 +63,33 @@ pub fn styled(glyph: &str, text: &str, size: f32, color: Color32) -> LayoutJob {
     if !text.is_empty() {
         job.append(text, size * 0.5, fmt(FontFamily::Proportional));
     }
+    job
+}
+
+/// Text followed by a smaller icon: for links that leave Goggles, where the
+/// external-link mark conventionally trails the text.
+pub fn trailing(text: &str, glyph: &str, color: Color32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: FontId::proportional(BODY),
+            color,
+            valign: Align::Center,
+            ..Default::default()
+        },
+    );
+    job.append(
+        glyph,
+        BODY * 0.45,
+        TextFormat {
+            font_id: FontId::new(BODY * 0.8, family()),
+            color: color.gamma_multiply(0.85),
+            valign: Align::Center,
+            ..Default::default()
+        },
+    );
     job
 }
 

@@ -50,6 +50,8 @@ enum Msg {
     Cover(u64, Option<egui::ColorImage>),
     Settings(Result<Settings, String>),
     Toast(String, bool),
+    /// Things bought since the last library refresh.
+    NewPurchases(usize),
 }
 
 struct UiEvents {
@@ -192,6 +194,12 @@ pub struct GogglesApp {
     show_settings: bool,
     show_downloads: bool,
     refreshing: bool,
+    /// Bought since the last refresh: shown as a badge on Refresh.
+    new_purchases: usize,
+    /// Whether the window had focus last frame, to catch the user coming
+    /// back (e.g. from the store).
+    was_focused: bool,
+    last_purchase_check: Option<Instant>,
     login: Login,
     toasts: Vec<Toast>,
     actions: Vec<Action>,
@@ -239,6 +247,9 @@ impl GogglesApp {
             show_settings: false,
             show_downloads: false,
             refreshing: false,
+            new_purchases: 0,
+            was_focused: true,
+            last_purchase_check: None,
             login: Login::Idle,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -297,6 +308,31 @@ impl GogglesApp {
         }
         self.refreshing = true;
         self.spawn(|core| async move { Msg::Library(core.refresh_library().await.map_err(s)) });
+    }
+
+    /// When the window gets focus back (say, from buying something in the
+    /// browser), ask GOG whether anything new is owned: one small request,
+    /// at most once a minute, only when signed in.
+    fn check_purchases_on_focus(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        let regained = focused && !self.was_focused;
+        self.was_focused = focused;
+        let due = self
+            .last_purchase_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+        if !regained || !due || self.account.is_none() || self.refreshing {
+            return;
+        }
+        self.last_purchase_check = Some(Instant::now());
+        self.spawn(|core| async move {
+            match core.new_purchases().await {
+                Ok(n) => Msg::NewPurchases(n),
+                Err(e) => {
+                    tracing::warn!("couldn't check for new purchases: {e}");
+                    Msg::NewPurchases(0)
+                }
+            }
+        });
     }
 
     // ---- message handling ----------------------------------------------
@@ -358,12 +394,21 @@ impl GogglesApp {
                 Msg::Library(r) => {
                     self.refreshing = false;
                     match r {
-                        Ok(lib) => self.set_library(lib),
+                        Ok(lib) => {
+                            self.new_purchases = 0;
+                            self.set_library(lib);
+                        }
                         Err(e) => self.toast(format!("Couldn't refresh library: {e}"), true),
+                    }
+                }
+                Msg::NewPurchases(n) => {
+                    if !self.refreshing {
+                        self.new_purchases = n;
                     }
                 }
                 Msg::Session(r) => {
                     self.session_checked = true;
+                    self.new_purchases = 0;
                     match r {
                         Ok(acct) => {
                             self.account = acct;
@@ -777,15 +822,25 @@ impl GogglesApp {
                         }
                         if self.refreshing {
                             ui.add(egui::Spinner::new());
-                        } else if ui
-                            .add_enabled(
-                                self.account.is_some(),
-                                egui::Button::new(ic::icon(ic::REFRESH)),
-                            )
-                            .on_hover_text("Refresh library (Ctrl+R)")
-                            .clicked()
-                        {
-                            self.actions.push(Action::Refresh);
+                        } else {
+                            let r = ui
+                                .add_enabled(
+                                    self.account.is_some(),
+                                    egui::Button::new(ic::icon(ic::REFRESH)),
+                                )
+                                .on_hover_text(match self.new_purchases {
+                                    0 => "Refresh library (Ctrl+R)".to_string(),
+                                    1 => "1 new item on GOG: refresh to add it (Ctrl+R)".into(),
+                                    n => format!(
+                                        "{n} new items on GOG: refresh to add them (Ctrl+R)"
+                                    ),
+                                });
+                            if self.new_purchases > 0 {
+                                count_badge(ui, r.rect, self.new_purchases);
+                            }
+                            if r.clicked() {
+                                self.actions.push(Action::Refresh);
+                            }
                         }
                         let n = self.jobs.len();
                         let label: egui::WidgetText = if n > 0 {
@@ -795,6 +850,15 @@ impl GogglesApp {
                         };
                         if ui.button(label).on_hover_text("Downloads").clicked() {
                             self.actions.push(Action::ToggleDownloads);
+                        }
+                        // Buying happens on gog.com in the user's own browser:
+                        // GOG has no purchase API, and card details shouldn't
+                        // pass through a web view Goggles controls.
+                        if store_button(ui)
+                            .on_hover_text("Open the GOG store in your browser")
+                            .clicked()
+                        {
+                            open_external(STORE_URL.as_ref(), &mut self.toasts);
                         }
                     });
                 });
@@ -1646,6 +1710,7 @@ impl eframe::App for GogglesApp {
         self.frame_no += 1;
         let ctx = ui.ctx().clone();
         self.drain_messages();
+        self.check_purchases_on_focus(&ctx);
         self.keyboard(&ctx);
 
         self.top_bar(ui);
@@ -1735,6 +1800,48 @@ async fn login_from_url(core: &Goggles, raw: &str) -> Result<Account, String> {
         .ok_or_else(|| "That address doesn't contain a GOG sign-in code. Copy the full address of the page you land on after signing in.".to_string())?;
     core.login_with_code(&code).await.map_err(s)
 }
+
+/// GOG's purple, from the primary buttons of gog.com's dark theme.
+const GOG_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x24, 0xab);
+const GOG_PURPLE_HOVER: Color32 = Color32::from_rgb(0xb3, 0x60, 0xc4);
+
+/// "Store" with an external-link mark, in GOG's purple.
+fn store_button(ui: &mut egui::Ui) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = GOG_PURPLE;
+        w.hovered.weak_bg_fill = GOG_PURPLE_HOVER;
+        w.active.weak_bg_fill = GOG_PURPLE_HOVER;
+        for v in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            v.bg_stroke = egui::Stroke::NONE;
+        }
+        ui.button(ic::trailing("Store", ic::EXTERNAL_LINK, Color32::WHITE))
+    })
+    .inner
+}
+
+/// A red counter on the top-right corner of `rect`, like a cart badge.
+fn count_badge(ui: &egui::Ui, rect: egui::Rect, n: usize) {
+    let text = if n > 99 {
+        "99+".to_string()
+    } else {
+        n.to_string()
+    };
+    let font = FontId::proportional(10.5);
+    let galley = ui.painter().layout_no_wrap(text, font, Color32::WHITE);
+    let h = 16.0;
+    let w = (galley.size().x + 8.0).max(h);
+    let badge =
+        egui::Rect::from_center_size(rect.right_top() + egui::vec2(-3.0, 3.0), egui::vec2(w, h));
+    let p = ui.painter();
+    // A ring in the bar's colour keeps it apart from the button behind it.
+    p.rect_filled(badge.expand(1.5), h, PANEL);
+    p.rect_filled(badge, h, DANGER);
+    p.galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
+/// GOG's store front. New purchases show up on the next library refresh.
+const STORE_URL: &str = "https://www.gog.com/";
 
 /// Open a path or URL with the desktop's handler. No shell is involved.
 fn open_external(target: &std::ffi::OsStr, toasts: &mut Vec<Toast>) {
