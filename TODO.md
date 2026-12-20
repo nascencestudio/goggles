@@ -75,6 +75,12 @@ Housekeeping:
 - [ ] README note: uses the GOG Galaxy public client ID, like every third-party client
 
 ## Features not built yet
+- [x] Store button (gog.com in the browser; GOG has no purchase API) + red badge on Refresh
+      counting purchases since the last refresh (owned-ID check on window focus, max 1/min)
+- [x] Proton per game (2026-12-19): "Ran with" from the umu log line; dropdown Default
+      (UMU-Proton) / GE-Proton latest / any installed build (PROTONPATH). Settings: list
+      installed builds, download GE-Proton releases (SHA-512 + GitHub SHA-256, safe unpack,
+      marker file; only Goggles' own builds can be removed). User to test in the Flatpak
 - [ ] Game updates/patches (compare installed version with the API's)
 - [ ] DLC management
 - [ ] Extras/goodies downloads

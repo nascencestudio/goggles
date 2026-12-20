@@ -522,6 +522,8 @@ fn windows_rel(p: &str) -> PathBuf {
 pub struct ResolvedRunner {
     pub program: PathBuf,
     pub is_umu: bool,
+    /// umu only: `$PROTONPATH` (see [`crate::proton::protonpath`]).
+    pub protonpath: Option<std::ffi::OsString>,
 }
 
 pub fn resolve_runner(pref: Runner) -> Option<ResolvedRunner> {
@@ -529,12 +531,14 @@ pub fn resolve_runner(pref: Runner) -> Option<ResolvedRunner> {
         which("umu-run").map(|program| ResolvedRunner {
             program,
             is_umu: true,
+            protonpath: None,
         })
     };
     let wine = || {
         which("wine").map(|program| ResolvedRunner {
             program,
             is_umu: false,
+            protonpath: None,
         })
     };
     match pref {
@@ -618,6 +622,9 @@ fn runner_command(r: &ResolvedRunner, id: u64, prefix: &Path) -> Result<tokio::p
     c.env("WINEPREFIX", prefix);
     if r.is_umu {
         c.env("GAMEID", format!("umu-{id}")).env("STORE", "gog");
+        if let Some(p) = &r.protonpath {
+            c.env("PROTONPATH", p);
+        }
     }
     Ok(c)
 }

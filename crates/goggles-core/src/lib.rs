@@ -21,6 +21,7 @@ pub mod gogscript;
 pub mod http;
 pub mod install;
 pub mod launch;
+pub mod proton;
 pub mod sandbox;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -107,6 +108,9 @@ pub struct InstalledGame {
     pub image: String,
     #[serde(default)]
     pub description: String,
+    /// Windows games through umu: which Proton to use.
+    #[serde(default)]
+    pub proton: proton::ProtonChoice,
 }
 
 /// Per-game compatibility switches for Windows games. Plain booleans: the
@@ -169,6 +173,7 @@ pub struct InstalledView {
     /// False if the game folder is gone, e.g. its drive isn't mounted.
     pub available: bool,
     pub options: GameOptions,
+    pub proton: proton::ProtonChoice,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -742,6 +747,7 @@ impl Goggles {
                 .map(|p| p.image.clone())
                 .unwrap_or_default(),
             description: String::new(),
+            proton: proton::ProtonChoice::default(),
         };
         {
             let mut db = lock(&self.installed);
@@ -864,11 +870,14 @@ impl Goggles {
         if !spec.engine && !fsutil::is_strictly_inside(&record.path, &spec.program) {
             return Err(Error::UnsafePath(spec.program.display().to_string()));
         }
-        let runner = if spec.windows {
+        let mut runner = if spec.windows {
             launch::resolve_runner(self.settings().runner)
         } else {
             None
         };
+        if let Some(r) = runner.as_mut().filter(|r| r.is_umu) {
+            r.protonpath = proton::protonpath(&record.proton)?;
+        }
         let prefix = self.paths.prefixes_dir().join(id.to_string());
         let log = self.paths.logs_dir().join(format!("{id}.log"));
         let log_file = std::fs::File::create(&log)?;
@@ -1066,6 +1075,67 @@ impl Goggles {
         Ok(())
     }
 
+    /// Choose the Proton a Windows game runs with, from its next launch.
+    pub fn set_game_proton(&self, id: u64, choice: proton::ProtonChoice) -> Result<()> {
+        if let proton::ProtonChoice::Build(name) = &choice
+            && !proton::valid_build_name(name)
+        {
+            return Err(Error::NotFound("Proton build".into()));
+        }
+        {
+            let mut db = lock(&self.installed);
+            let game = db
+                .games
+                .get_mut(&id)
+                .ok_or_else(|| Error::NotFound("installed game".into()))?;
+            game.proton = choice;
+            fsutil::save_json(&self.paths.installed_file(), &*db)?;
+        }
+        self.events.library_changed();
+        Ok(())
+    }
+
+    /// The Proton build the game ran with last time, if it ran through umu.
+    pub fn proton_last_used(&self, id: u64) -> Option<String> {
+        proton::last_used(&self.log_file(id))
+    }
+
+    /// Recent GE-Proton releases on GitHub.
+    pub async fn ge_releases(&self) -> Result<Vec<proton::GeRelease>> {
+        proton::ge_releases(self.api.http()).await
+    }
+
+    /// Download one GE-Proton release (checked, then unpacked).
+    pub async fn install_proton(
+        &self,
+        release: &proton::GeRelease,
+        progress: impl Fn(u64, u64) + Send,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        let compat = proton::compat_dir().ok_or_else(|| Error::Api("no home folder".into()))?;
+        proton::install_ge(self.api.http(), release, &compat, progress, cancel).await
+    }
+
+    /// Remove a Proton build Goggles downloaded. Games set to it go back to
+    /// the default; returns how many.
+    pub fn remove_proton(&self, name: &str) -> Result<usize> {
+        proton::remove(name)?;
+        let mut db = lock(&self.installed);
+        let mut moved = 0;
+        for g in db.games.values_mut() {
+            if g.proton == proton::ProtonChoice::Build(name.to_string()) {
+                g.proton = proton::ProtonChoice::Default;
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            fsutil::save_json(&self.paths.installed_file(), &*db)?;
+            drop(db);
+            self.events.library_changed();
+        }
+        Ok(moved)
+    }
+
     /// The game's output log (written on every launch).
     pub fn log_file(&self, id: u64) -> PathBuf {
         self.paths.logs_dir().join(format!("{id}.log"))
@@ -1105,6 +1175,7 @@ fn installed_view(g: &InstalledGame) -> InstalledView {
         path: g.path.display().to_string(),
         available: g.path.is_dir(),
         options: g.options,
+        proton: g.proton.clone(),
     }
 }
 

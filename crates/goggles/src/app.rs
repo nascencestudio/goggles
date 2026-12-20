@@ -19,6 +19,8 @@ use goggles_core::{
     Phase, Runner, Settings, SettingsPatch, auth, launch,
 };
 
+use goggles_core::proton::{self, CancellationToken, GeRelease, ProtonBuild, ProtonChoice};
+
 use crate::clipboard_watch;
 use crate::icons as ic;
 use crate::theme::*;
@@ -52,6 +54,10 @@ enum Msg {
     Toast(String, bool),
     /// Things bought since the last library refresh.
     NewPurchases(usize),
+    GeReleases(Result<Vec<GeRelease>, String>),
+    /// A GE-Proton download: folder, bytes done, bytes in all.
+    ProtonProgress(String, u64, u64),
+    ProtonInstalled(String, Result<(), String>),
 }
 
 struct UiEvents {
@@ -97,6 +103,11 @@ enum Action {
     /// Launch with a specific play task from the game's manifest.
     LaunchTask(u64, usize),
     SetGameOptions(u64, goggles_core::GameOptions),
+    SetProton(u64, ProtonChoice),
+    LoadGeReleases,
+    DownloadProton(GeRelease),
+    CancelProton(String),
+    RemoveProton(String),
     Stop(u64),
     OpenFolder(u64),
     OpenLog(u64),
@@ -156,6 +167,14 @@ enum LoginMode {
     },
 }
 
+/// GE-Proton releases, fetched from GitHub only when asked for.
+enum GeList {
+    NotLoaded,
+    Loading,
+    Ready(Vec<GeRelease>),
+    Failed(String),
+}
+
 struct Toast {
     text: String,
     error: bool,
@@ -200,6 +219,13 @@ pub struct GogglesApp {
     /// back (e.g. from the store).
     was_focused: bool,
     last_purchase_check: Option<Instant>,
+    /// Proton builds umu can use (refreshed when they may have changed).
+    proton_builds: Vec<ProtonBuild>,
+    /// What each game ran with last time, read from its log on first view.
+    proton_used: HashMap<u64, Option<String>>,
+    ge_releases: GeList,
+    /// GE-Proton downloads in progress, by folder: done, total, cancel.
+    proton_jobs: HashMap<String, (u64, u64, CancellationToken)>,
     login: Login,
     toasts: Vec<Toast>,
     actions: Vec<Action>,
@@ -250,6 +276,10 @@ impl GogglesApp {
             new_purchases: 0,
             was_focused: true,
             last_purchase_check: None,
+            proton_builds: proton::installed(),
+            proton_used: HashMap::new(),
+            ge_releases: GeList::NotLoaded,
+            proton_jobs: HashMap::new(),
             login: Login::Idle,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -387,6 +417,8 @@ impl GogglesApp {
                     self.launch_failures.insert(id, reason);
                 }
                 Msg::GameState(id, running) => {
+                    // The log is rewritten on every launch.
+                    self.proton_used.remove(&id);
                     if let Some(&i) = self.index.get(&id) {
                         self.games[i].running = running;
                     }
@@ -399,6 +431,26 @@ impl GogglesApp {
                             self.set_library(lib);
                         }
                         Err(e) => self.toast(format!("Couldn't refresh library: {e}"), true),
+                    }
+                }
+                Msg::GeReleases(r) => {
+                    self.ge_releases = match r {
+                        Ok(v) => GeList::Ready(v),
+                        Err(e) => GeList::Failed(e),
+                    };
+                }
+                Msg::ProtonProgress(folder, done, total) => {
+                    if let Some(j) = self.proton_jobs.get_mut(&folder) {
+                        (j.0, j.1) = (done, total);
+                    }
+                }
+                Msg::ProtonInstalled(folder, r) => {
+                    self.proton_jobs.remove(&folder);
+                    self.proton_builds = proton::installed();
+                    match r {
+                        Ok(()) => self.toast(format!("{folder} is ready"), false),
+                        Err(e) if e == goggles_core::Error::Cancelled.to_string() => {}
+                        Err(e) => self.toast(format!("{folder}: {e}"), true),
                     }
                 }
                 Msg::NewPurchases(n) => {
@@ -580,6 +632,59 @@ impl GogglesApp {
                         self.toast(e.to_string(), true);
                     }
                 }
+                Action::SetProton(id, choice) => {
+                    if let Err(e) = self.core.set_game_proton(id, choice) {
+                        self.toast(e.to_string(), true);
+                    }
+                }
+                Action::LoadGeReleases => {
+                    self.ge_releases = GeList::Loading;
+                    self.spawn(|core| async move {
+                        Msg::GeReleases(core.ge_releases().await.map_err(s))
+                    });
+                }
+                Action::DownloadProton(rel) => {
+                    if self.proton_jobs.contains_key(&rel.folder) {
+                        continue;
+                    }
+                    let cancel = CancellationToken::new();
+                    self.proton_jobs
+                        .insert(rel.folder.clone(), (0, rel.size, cancel.clone()));
+                    let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                    self.spawn(move |core| async move {
+                        let folder = rel.folder.clone();
+                        // A message per whole percent, not per network chunk.
+                        let last = std::sync::atomic::AtomicU64::new(u64::MAX);
+                        let progress = |done: u64, total: u64| {
+                            let pct = done * 100 / total.max(1);
+                            if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
+                                let _ = tx.send(Msg::ProtonProgress(folder.clone(), done, total));
+                                ctx.request_repaint();
+                            }
+                        };
+                        let r = core.install_proton(&rel, progress, cancel).await.map_err(s);
+                        Msg::ProtonInstalled(rel.folder.clone(), r)
+                    });
+                }
+                Action::CancelProton(folder) => {
+                    if let Some((_, _, cancel)) = self.proton_jobs.get(&folder) {
+                        cancel.cancel();
+                    }
+                }
+                Action::RemoveProton(name) => {
+                    match self.core.remove_proton(&name) {
+                        Ok(0) => self.toast(format!("{name} removed"), false),
+                        Ok(n) => self.toast(
+                            format!(
+                                "{name} removed; {n} game{} set back to the default Proton",
+                                if n == 1 { "" } else { "s" }
+                            ),
+                            false,
+                        ),
+                        Err(e) => self.toast(e.to_string(), true),
+                    }
+                    self.proton_builds = proton::installed();
+                }
                 Action::OpenLog(id) => {
                     let log = self.core.log_file(id);
                     open_external(log.as_os_str(), &mut self.toasts);
@@ -610,6 +715,7 @@ impl GogglesApp {
                     self.show_settings = !self.show_settings;
                     if self.show_settings {
                         self.caps = self.core.capabilities();
+                        self.proton_builds = proton::installed();
                     }
                 }
                 Action::ToggleDownloads => self.show_downloads = !self.show_downloads,
@@ -1230,6 +1336,31 @@ impl GogglesApp {
                     .show(ui, |ui| {
                         let mut o = inst.options;
                         if inst.os == "windows" {
+                            let core = &self.core;
+                            let used = self
+                                .proton_used
+                                .entry(id)
+                                .or_insert_with(|| core.proton_last_used(id))
+                                .clone();
+                            let umu = self.caps.umu && self.settings.runner != Runner::Wine;
+                            if let Some(choice) = proton_picker(
+                                ui,
+                                id,
+                                umu,
+                                used.as_deref(),
+                                &inst.proton,
+                                &self.proton_builds,
+                            ) {
+                                self.actions.push(Action::SetProton(id, choice));
+                            }
+                            if umu
+                                && ui
+                                    .link(RichText::new("Download other Proton versions…").size(12.0))
+                                    .clicked()
+                            {
+                                self.actions.push(Action::ToggleSettings);
+                            }
+                            ui.add_space(4.0);
                             ui.checkbox(&mut o.bundled_wrappers, "Use the game's bundled DirectX wrapper")
                                 .on_hover_text("Prefer DLLs like ddraw.dll that GOG ships next to the game over Wine's own. Fixes white screens in many old games.");
                             ui.checkbox(&mut o.wined3d, "Use WineD3D instead of DXVK")
@@ -1524,9 +1655,124 @@ impl GogglesApp {
                     ui.add_space(10.0);
                 }
             });
+            if self.caps.umu {
+                ui.separator();
+                self.proton_settings(ui);
+            }
         });
         if modal.should_close() {
             self.show_settings = false;
+        }
+    }
+
+    /// Settings: installed Proton builds, and GE-Proton releases to download.
+    fn proton_settings(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("PROTON VERSIONS")
+                .color(TEXT_FAINT)
+                .size(11.0),
+        );
+        ui.label(
+            RichText::new(
+                "Pick one per game under Compatibility. umu keeps UMU-Proton up to date by itself.",
+            )
+            .color(TEXT_DIM)
+            .size(12.0),
+        );
+        ui.add_space(4.0);
+        if self.proton_builds.is_empty() {
+            ui.label(
+                RichText::new(
+                    "None yet: umu downloads UMU-Proton the first time a Windows game starts.",
+                )
+                .color(TEXT_FAINT)
+                .size(12.0),
+            );
+        }
+        for b in &self.proton_builds {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&b.name).monospace().color(TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if b.downloaded_here {
+                        if ui
+                            .small_button(ic::label(ic::TRASH, "Remove"))
+                            .on_hover_text("Delete this build. Games set to it go back to the default.")
+                            .clicked()
+                        {
+                            self.actions.push(Action::RemoveProton(b.name.clone()));
+                        }
+                    } else {
+                        ui.label(RichText::new("managed by umu").color(TEXT_FAINT).size(11.0))
+                            .on_hover_text("Downloaded by umu-launcher (or another tool); Goggles leaves it alone.");
+                    }
+                });
+            });
+        }
+        ui.add_space(6.0);
+        match &self.ge_releases {
+            GeList::NotLoaded => {
+                if ui
+                    .button(ic::label(ic::DOWNLOAD, "Get GE-Proton versions…"))
+                    .on_hover_text("List recent GE-Proton releases from GitHub")
+                    .clicked()
+                {
+                    self.actions.push(Action::LoadGeReleases);
+                }
+            }
+            GeList::Loading => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(RichText::new("Asking GitHub…").color(TEXT_DIM));
+                });
+            }
+            GeList::Failed(e) => {
+                ui.label(
+                    RichText::new(format!("Couldn't list GE-Proton releases: {e}"))
+                        .color(DANGER)
+                        .size(12.0),
+                );
+                if ui.button("Try again").clicked() {
+                    self.actions.push(Action::LoadGeReleases);
+                }
+            }
+            GeList::Ready(list) => {
+                egui::ScrollArea::vertical()
+                    .id_salt("ge-releases")
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        for rel in list {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&rel.tag).monospace().color(TEXT));
+                                ui.label(
+                                    RichText::new(format!("{} · {}", rel.published, fmt_bytes(rel.size)))
+                                        .color(TEXT_FAINT)
+                                        .size(11.0),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if let Some((done, total, _)) = self.proton_jobs.get(&rel.folder) {
+                                        if ui.small_button(ic::icon(ic::XMARK)).on_hover_text("Cancel").clicked() {
+                                            self.actions.push(Action::CancelProton(rel.folder.clone()));
+                                        }
+                                        let f = (*done as f64 / (*total).max(1) as f64) as f32;
+                                        ui.add(
+                                            egui::ProgressBar::new(f)
+                                                .desired_width(110.0)
+                                                .text(if *done >= *total { "Unpacking…".to_string() } else { format!("{:.0}%", f * 100.0) }),
+                                        );
+                                    } else if self.proton_builds.iter().any(|b| b.name == rel.folder) {
+                                        ui.label(ic::styled(ic::CHECK_CIRCLE, "Installed", 12.0, INSTALLED));
+                                    } else if ui
+                                        .small_button(ic::label(ic::DOWNLOAD, "Download"))
+                                        .on_hover_text("Checked against GE's SHA-512 and GitHub's SHA-256 before it's unpacked")
+                                        .clicked()
+                                    {
+                                        self.actions.push(Action::DownloadProton(rel.clone()));
+                                    }
+                                });
+                            });
+                        }
+                    });
+            }
         }
     }
 
@@ -2195,6 +2441,69 @@ fn runner_name(r: Runner) -> &'static str {
 }
 
 /// DOSBox Staging choices for a DOS game: picture style and CPU speed.
+/// "Runs with" plus the Proton dropdown. Returns a new choice if one was made.
+fn proton_picker(
+    ui: &mut egui::Ui,
+    id: u64,
+    umu: bool,
+    used: Option<&str>,
+    current: &ProtonChoice,
+    builds: &[ProtonBuild],
+) -> Option<ProtonChoice> {
+    if !umu {
+        ui.label(
+            RichText::new("Runs with Wine (your system's). Proton versions need umu-launcher.")
+                .color(TEXT_DIM)
+                .size(12.0),
+        );
+        return None;
+    }
+    let mut picked = None;
+    egui::Grid::new(("proton-grid", id))
+        .num_columns(2)
+        .spacing(vec2(12.0, 6.0))
+        .show(ui, |ui| {
+            ui.label("Ran with");
+            ui.label(match used {
+                Some(name) => RichText::new(format!("Proton · {name}")).color(TEXT),
+                None => RichText::new("Not started yet").color(TEXT_FAINT),
+            })
+            .on_hover_text("From the game's log of its last launch");
+            ui.end_row();
+
+            ui.label("Proton version");
+            let missing = matches!(current, ProtonChoice::Build(n) if !builds.iter().any(|b| &b.name == n));
+            let mut text = current.label();
+            if missing {
+                text.push_str(" (not installed)");
+            }
+            let mut choice = current.clone();
+            egui::ComboBox::from_id_salt(("proton", id))
+                .selected_text(text)
+                .width(240.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice, ProtonChoice::Default, ProtonChoice::Default.label())
+                        .on_hover_text("umu's own Proton build, updated automatically");
+                    ui.selectable_value(&mut choice, ProtonChoice::GeLatest, ProtonChoice::GeLatest.label())
+                        .on_hover_text("Community build with extra game fixes and media codecs; umu downloads and updates it");
+                    if !builds.is_empty() {
+                        ui.separator();
+                        ui.label(RichText::new("Stay on one version").color(TEXT_FAINT).size(11.0));
+                    }
+                    for b in builds {
+                        let c = ProtonChoice::Build(b.name.clone());
+                        let label = c.label();
+                        ui.selectable_value(&mut choice, c, label);
+                    }
+                });
+            if choice != *current {
+                picked = Some(choice);
+            }
+            ui.end_row();
+        });
+    picked
+}
+
 fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
     use goggles_core::dosbox::{CpuSpeed, Picture};
     egui::Grid::new(("dos-opts", id)).num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
