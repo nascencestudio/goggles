@@ -43,6 +43,7 @@ pub fn is_gog_api_host(url: &Url) -> bool {
                     | "auth.gog.com"
                     | "menu.gog.com"
                     | "gameplay.gog.com"
+                    | "content-system.gog.com"
             )
         )
 }

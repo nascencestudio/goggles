@@ -14,9 +14,11 @@ use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Rect, RichText, Sense, Stroke,
     StrokeKind, TextureHandle, TextureOptions, Vec2, vec2,
 };
+use goggles_core::cloud::Side;
 use goggles_core::{
-    Account, Capabilities, Events, ExtraProgress, ExtraState, GameDetails, GameView, Goggles,
-    JobProgress, LibraryView, Paths, Phase, Runner, Settings, SettingsPatch, auth, launch,
+    Account, Capabilities, CloudEvent, CloudInfo, Events, ExtraProgress, ExtraState, GameDetails,
+    GameView, Goggles, JobProgress, LibraryView, Paths, Phase, Runner, Settings, SettingsPatch,
+    auth, launch,
 };
 
 use goggles_core::proton::{self, CancellationToken, GeRelease, ProtonBuild, ProtonChoice};
@@ -61,6 +63,8 @@ enum Msg {
     /// How many installed games have an update, after a check.
     UpdatesChecked(Result<usize, String>),
     Extra(ExtraProgress),
+    Cloud(u64, CloudEvent),
+    CloudInfo(u64, Result<Option<CloudInfo>, String>),
 }
 
 struct UiEvents {
@@ -94,6 +98,9 @@ impl Events for UiEvents {
     fn extra(&self, p: &ExtraProgress) {
         self.send(Msg::Extra(p.clone()));
     }
+    fn cloud(&self, id: u64, event: &CloudEvent) {
+        self.send(Msg::Cloud(id, event.clone()));
+    }
 }
 
 // ---- UI actions ----------------------------------------------------------
@@ -108,6 +115,10 @@ enum Action {
     DownloadExtra(u64, u64),
     CancelExtra(u64, u64),
     OpenExtras(u64),
+    SyncSaves(u64),
+    /// Settle a cloud-save conflict: game, side kept, play task to launch.
+    KeepSaves(u64, Side, Option<Option<usize>>),
+    DismissConflict,
     ArmUninstall(u64),
     Uninstall(u64),
     Launch(u64),
@@ -178,6 +189,24 @@ enum LoginMode {
     },
 }
 
+/// A game's cloud saves, as its page shows them.
+#[derive(Default)]
+struct CloudUi {
+    /// `None` while GOG is being asked.
+    info: Option<Result<Option<CloudInfo>, String>>,
+    asking: bool,
+    syncing: bool,
+    /// How the last sync this run went, if it didn't simply work.
+    problem: Option<String>,
+}
+
+/// Saves that changed both here and in the cloud, waiting for a choice.
+struct Conflict {
+    id: u64,
+    files: Vec<String>,
+    launch: Option<Option<usize>>,
+}
+
 /// GE-Proton releases, fetched from GitHub only when asked for.
 enum GeList {
     NotLoaded,
@@ -241,6 +270,8 @@ pub struct GogglesApp {
     proton_jobs: HashMap<String, (u64, u64, CancellationToken)>,
     /// Extra downloads: (game, extra) → (bytes done, bytes in all).
     extra_jobs: HashMap<(u64, u64), (u64, u64)>,
+    cloud: HashMap<u64, CloudUi>,
+    conflict: Option<Conflict>,
     login: Login,
     toasts: Vec<Toast>,
     actions: Vec<Action>,
@@ -297,6 +328,8 @@ impl GogglesApp {
             ge_releases: GeList::NotLoaded,
             proton_jobs: HashMap::new(),
             extra_jobs: HashMap::new(),
+            cloud: HashMap::new(),
+            conflict: None,
             login: Login::Idle,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -509,6 +542,42 @@ impl GogglesApp {
                         }
                     }
                 }
+                Msg::Cloud(id, event) => {
+                    let title = self
+                        .game(id)
+                        .map(|g| g.title.clone())
+                        .unwrap_or_else(|| "The game".into());
+                    let c = self.cloud.entry(id).or_default();
+                    c.syncing = event == CloudEvent::Syncing;
+                    match event {
+                        CloudEvent::Syncing => {}
+                        CloudEvent::Synced {
+                            uploaded,
+                            downloaded,
+                        } => {
+                            c.problem = None;
+                            self.spawn(move |core| async move {
+                                Msg::CloudInfo(id, core.cloud_info(id).await.map_err(s))
+                            });
+                            if let Some(t) = saves_moved(uploaded, downloaded) {
+                                self.toast(format!("{title}: {t}"), false);
+                            }
+                        }
+                        CloudEvent::Conflict { files, launch } => {
+                            c.problem = Some("Saves changed here and in the cloud.".into());
+                            self.conflict = Some(Conflict { id, files, launch });
+                        }
+                        CloudEvent::Failed(why) => {
+                            c.problem = Some(format!("Not synced: {why}"));
+                            self.toast(format!("{title}: cloud saves not synced ({why})"), true);
+                        }
+                    }
+                }
+                Msg::CloudInfo(id, r) => {
+                    let c = self.cloud.entry(id).or_default();
+                    c.info = Some(r);
+                    c.asking = false;
+                }
                 Msg::UpdatesChecked(r) => match r {
                     // The library reloads by itself if anything changed.
                     Ok(n) => tracing::info!("{n} installed games have updates"),
@@ -675,6 +744,28 @@ impl GogglesApp {
                     Some(dir) => open_external(dir.as_os_str(), &mut self.toasts),
                     None => self.toast("No extras downloaded yet", true),
                 },
+                Action::SyncSaves(id) => {
+                    self.cloud.entry(id).or_default().syncing = true;
+                    let core = Arc::clone(&self.core);
+                    tokio::spawn(async move { core.sync_saves(id, None).await });
+                }
+                Action::KeepSaves(id, side, launch) => {
+                    self.conflict = None;
+                    match launch {
+                        Some(task) => {
+                            self.launch_failures.remove(&id);
+                            if let Err(e) = self.core.launch_keeping(id, task, side) {
+                                self.toast(e.to_string(), true);
+                            }
+                        }
+                        None => {
+                            self.cloud.entry(id).or_default().syncing = true;
+                            let core = Arc::clone(&self.core);
+                            tokio::spawn(async move { core.sync_saves(id, Some(side)).await });
+                        }
+                    }
+                }
+                Action::DismissConflict => self.conflict = None,
                 Action::ArmUninstall(id) => {
                     self.uninstall_armed = Some((id, Instant::now() + Duration::from_secs(3)))
                 }
@@ -1287,6 +1378,134 @@ impl GogglesApp {
 
     /// The game's extras (manuals, soundtracks, …): download each one, see
     /// its progress, open the folder they're saved in.
+    /// Cloud saves of an installed Windows game, while signed in. Nothing
+    /// at all for games GOG keeps no cloud saves for.
+    fn cloud_section(&mut self, ui: &mut egui::Ui, id: u64, options: goggles_core::GameOptions) {
+        if self.account.is_none() {
+            return;
+        }
+        let running = self.game(id).is_some_and(|g| g.running);
+        let c = self.cloud.entry(id).or_default();
+        if c.info.is_none() && !c.asking {
+            c.asking = true;
+            self.spawn(move |core| async move {
+                Msg::CloudInfo(id, core.cloud_info(id).await.map_err(s))
+            });
+        }
+        let c = &self.cloud[&id];
+        let info = match &c.info {
+            None => return,
+            Some(Ok(None)) => return,
+            Some(Err(e)) => {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("Couldn't check for cloud saves: {e}"))
+                        .color(TEXT_FAINT)
+                        .size(12.0),
+                );
+                return;
+            }
+            Some(Ok(Some(info))) => info.clone(),
+        };
+        let (syncing, problem) = (c.syncing, c.problem.clone());
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(section_title("Cloud saves"))
+            .id_salt(("cloud", id))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if syncing {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(RichText::new("Syncing…").color(TEXT));
+                    } else if let Some(p) = &problem {
+                        ui.label(ic::icon(ic::WARNING).color(DANGER));
+                        ui.label(RichText::new(p).color(TEXT));
+                    } else {
+                        ui.label(RichText::new(synced_ago(info.last_sync)).color(TEXT));
+                    }
+                });
+                let mut o = options;
+                ui.checkbox(&mut o.cloud_saves, "Sync automatically when playing")
+                    .on_hover_text("Get newer saves from GOG before the game starts, and send this computer's saves after it quits.");
+                if o != options {
+                    self.actions.push(Action::SetGameOptions(id, o));
+                }
+                ui.add_space(2.0);
+                let sync = ui
+                    .add_enabled(!syncing && !running, row_button("Sync now"))
+                    .on_disabled_hover_text(if running {
+                        "Saves sync when the game quits"
+                    } else {
+                        "Syncing…"
+                    });
+                if sync.clicked() {
+                    self.actions.push(Action::SyncSaves(id));
+                }
+                ui.add_space(2.0);
+                for f in &info.folders {
+                    ui.label(
+                        RichText::new(f.display().to_string())
+                            .color(TEXT_FAINT)
+                            .size(11.0),
+                    );
+                }
+                ui.label(
+                    RichText::new("When a sync replaces saves, Goggles keeps a copy of the old ones.")
+                        .color(TEXT_FAINT)
+                        .size(11.0),
+                );
+            });
+    }
+
+    /// Ask which saves to keep after they changed in both places.
+    fn conflict_modal(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.conflict else { return };
+        let title = self
+            .game(c.id)
+            .map(|g| g.title.clone())
+            .unwrap_or_else(|| "This game".into());
+        let (id, launch) = (c.id, c.launch);
+        let files: Vec<String> = c.files.iter().map(|f| save_name(f)).collect();
+        let modal = egui::Modal::new(egui::Id::unique("cloud-conflict")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new("Which saves should Goggles keep?").size(17.0).strong().color(TEXT));
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "{title}'s saves changed on this computer and in GOG's cloud since they last synced:"
+                ))
+                .color(TEXT),
+            );
+            ui.add_space(4.0);
+            for f in files.iter().take(8) {
+                ui.label(RichText::new(format!("• {f}")).color(TEXT_DIM));
+            }
+            if files.len() > 8 {
+                ui.label(RichText::new(format!("…and {} more", files.len() - 8)).color(TEXT_DIM));
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("The saves you don't keep are backed up first, so this can be undone.")
+                    .color(TEXT_FAINT)
+                    .size(12.0),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(row_button("Keep the cloud's saves")).clicked() {
+                    self.actions.push(Action::KeepSaves(id, Side::Cloud, launch));
+                }
+                if ui.add(row_button("Keep this computer's saves")).clicked() {
+                    self.actions.push(Action::KeepSaves(id, Side::Local, launch));
+                }
+                if ui.add(row_button("Cancel")).clicked() {
+                    self.actions.push(Action::DismissConflict);
+                }
+            });
+        });
+        if modal.should_close() {
+            self.actions.push(Action::DismissConflict);
+        }
+    }
+
     fn extras_section(&mut self, ui: &mut egui::Ui, id: u64) {
         let Some(DetailState::Ready(d)) = self.details.get(&id) else {
             return;
@@ -1584,6 +1803,9 @@ impl GogglesApp {
                             self.actions.push(Action::SetGameOptions(id, o));
                         }
                     });
+            }
+            if inst.os == "windows" {
+                self.cloud_section(ui, id, inst.options);
             }
             if inst.os == "windows" && !self.caps.umu && !self.caps.wine {
                 ui.label(
@@ -2186,6 +2408,7 @@ impl eframe::App for GogglesApp {
             self.settings_modal(&ctx);
         }
         self.login_modal(&ctx);
+        self.conflict_modal(&ctx);
         self.toasts(&ctx);
 
         self.apply_actions();
@@ -2259,6 +2482,53 @@ async fn login_from_url(core: &Goggles, raw: &str) -> Result<Account, String> {
 
 /// GOG's purple, from the primary buttons of gog.com's dark theme.
 /// Heading of a collapsible section in the details panel.
+/// "Synced 5 minutes ago" and friends.
+fn synced_ago(last: Option<u64>) -> String {
+    let Some(last) = last else {
+        return "Not synced yet".into();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let ago = now.saturating_sub(last);
+    let (n, unit) = match ago {
+        0..60 => return "Synced just now".into(),
+        60..3600 => (ago / 60, "minute"),
+        3600..86_400 => (ago / 3600, "hour"),
+        _ => (ago / 86_400, "day"),
+    };
+    let plural = if n == 1 { "" } else { "s" };
+    format!("Synced {n} {unit}{plural} ago")
+}
+
+/// What a sync moved, for a toast; `None` when nothing moved.
+fn saves_moved(uploaded: usize, downloaded: usize) -> Option<String> {
+    let n = |k: usize| {
+        if k == 1 {
+            "1 save".to_owned()
+        } else {
+            format!("{k} saves")
+        }
+    };
+    match (uploaded, downloaded) {
+        (0, 0) => None,
+        (u, 0) => Some(format!("{} sent to the cloud", n(u))),
+        (0, d) => Some(format!("{} brought from the cloud", n(d))),
+        (u, d) => Some(format!(
+            "{} sent to the cloud, {} brought from it",
+            n(u),
+            n(d)
+        )),
+    }
+}
+
+/// A cloud file name without its folder: `saves/slot1.sav` → `slot1.sav`.
+fn save_name(name: &str) -> String {
+    name.split_once('/')
+        .map_or(name, |(_, rest)| rest)
+        .to_owned()
+}
+
 fn section_title(text: &str) -> RichText {
     RichText::new(text).color(TEXT).size(15.0).strong()
 }
@@ -2873,6 +3143,22 @@ mod tests {
         assert_eq!(extra_name("comic book"), "Comic book");
         assert_eq!(extra_name("HD wallpapers"), "HD wallpapers");
         assert_eq!(extra_name("  "), "Extra");
+    }
+
+    #[test]
+    fn cloud_texts() {
+        assert_eq!(synced_ago(None), "Not synced yet");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(synced_ago(Some(now)), "Synced just now");
+        assert_eq!(synced_ago(Some(now - 60)), "Synced 1 minute ago");
+        assert_eq!(synced_ago(Some(now - 7200)), "Synced 2 hours ago");
+        assert_eq!(saves_moved(0, 0), None);
+        assert_eq!(saves_moved(1, 0).unwrap(), "1 save sent to the cloud");
+        assert_eq!(saves_moved(0, 3).unwrap(), "3 saves brought from the cloud");
+        assert_eq!(save_name("saves/slot1.sav"), "slot1.sav");
     }
 
     #[test]

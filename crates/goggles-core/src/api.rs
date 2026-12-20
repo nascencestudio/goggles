@@ -114,6 +114,21 @@ impl GogClient {
         }
     }
 
+    /// A short-lived token for one game's GOG client, for its cloud saves.
+    /// Never stored. The session lock is held so a concurrent refresh can't
+    /// rotate the refresh token mid-request; a refusal here never ends the
+    /// session.
+    pub async fn game_token(&self, client_id: &str, client_secret: &str) -> Result<Token> {
+        let guard = self.session.lock().await;
+        let tok = guard.as_ref().ok_or(Error::NotAuthenticated)?;
+        match auth::game_token(&self.http, client_id, client_secret, &tok.refresh_token).await {
+            Err(Error::AuthExpired) => Err(Error::Api(
+                "GOG didn't give Goggles access to this game's cloud saves".into(),
+            )),
+            r => r,
+        }
+    }
+
     /// GET with the bearer token. Only ever sent to GOG API hosts.
     pub async fn get_authed(&self, url: Url) -> Result<reqwest::Response> {
         if !http::is_gog_api_host(&url) {

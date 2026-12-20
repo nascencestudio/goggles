@@ -11,6 +11,7 @@ pub const APP_ID: &str = "io.github.nascencestudio.Goggles";
 
 pub mod api;
 pub mod auth;
+pub mod cloud;
 pub mod config;
 pub mod covers;
 pub mod dosbox;
@@ -52,6 +53,44 @@ pub trait Events: Send + Sync + 'static {
     fn game_failed(&self, _id: u64, _reason: String) {}
     /// Progress of an extra's download (see [`Goggles::download_extra`]).
     fn extra(&self, _progress: &ExtraProgress) {}
+    /// A game's cloud saves are syncing, or have finished.
+    fn cloud(&self, _id: u64, _event: &CloudEvent) {}
+}
+
+/// Where a cloud-save sync is at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum CloudEvent {
+    Syncing,
+    Synced {
+        uploaded: usize,
+        downloaded: usize,
+    },
+    /// The same saves changed on this computer and in the cloud; nothing
+    /// was synced. `launch`: the play task the game was about to start
+    /// with (start it again with [`Goggles::launch_keeping`]), `None` if it
+    /// wasn't starting.
+    Conflict {
+        files: Vec<String>,
+        launch: Option<Option<usize>>,
+    },
+    Failed(String),
+}
+
+/// A game's cloud saves, for the game's page.
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudInfo {
+    /// Where the saves are on this computer.
+    pub folders: Vec<PathBuf>,
+    /// Unix time of the last sync, if there was one.
+    pub last_sync: Option<u64>,
+}
+
+/// How a sync went, for the launch that asked for it.
+enum Synced {
+    Skipped,
+    Done,
+    Conflict,
+    Failed,
 }
 
 /// Where an extra's download is at.
@@ -146,6 +185,9 @@ pub struct GameOptions {
     pub dos_picture: dosbox::Picture,
     /// DOS games (DOSBox Staging): emulated CPU speed.
     pub dos_cpu: dosbox::CpuSpeed,
+    /// Windows games: sync GOG cloud saves before the game starts and
+    /// after it quits.
+    pub cloud_saves: bool,
 }
 
 impl Default for GameOptions {
@@ -155,6 +197,7 @@ impl Default for GameOptions {
             bundled_wrappers: true,
             dos_picture: dosbox::Picture::default(),
             dos_cpu: dosbox::CpuSpeed::default(),
+            cloud_saves: true,
         }
     }
 }
@@ -284,6 +327,10 @@ pub struct Goggles {
     updates: Mutex<HashMap<u64, GameUpdate>>,
     extras: Mutex<ExtrasDb>,
     extra_jobs: Mutex<HashMap<(u64, u64), CancellationToken>>,
+    /// What GOG said about each game's cloud saves (`None`: it has none).
+    cloud_games: Mutex<HashMap<u64, Option<Arc<cloud::CloudGame>>>>,
+    /// One sync at a time.
+    cloud_lock: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -318,6 +365,8 @@ impl Goggles {
             updates: Mutex::new(HashMap::new()),
             extras: Mutex::new(extras),
             extra_jobs: Mutex::new(HashMap::new()),
+            cloud_games: Mutex::new(HashMap::new()),
+            cloud_lock: tokio::sync::Mutex::new(()),
             paths,
         }))
     }
@@ -1179,6 +1228,8 @@ impl Goggles {
         tokio::task::spawn_blocking(move || install::remove_game_dir(&root, &record.path))
             .await??;
         let _ = std::fs::remove_dir_all(self.paths.prefixes_dir().join(id.to_string()));
+        // Saves come back from the cloud on a reinstall. Backups are kept.
+        let _ = std::fs::remove_file(self.paths.cloud_dir().join(format!("{id}.json")));
         {
             let mut db = lock(&self.installed);
             db.games.remove(&id);
@@ -1192,6 +1243,16 @@ impl Goggles {
 
     pub fn launch(self: &Arc<Self>, id: u64) -> Result<()> {
         self.launch_task(id, None)
+    }
+
+    /// Launch after a cloud-save conflict, keeping `side`'s saves.
+    pub fn launch_keeping(
+        self: &Arc<Self>,
+        id: u64,
+        task: Option<usize>,
+        side: cloud::Side,
+    ) -> Result<()> {
+        self.start_game(id, task, Some(side))
     }
 
     /// Other ways to start an installed Windows game (see
@@ -1236,6 +1297,15 @@ impl Goggles {
 
     /// Launch with a specific play task (`None` = the primary one).
     pub fn launch_task(self: &Arc<Self>, id: u64, task: Option<usize>) -> Result<()> {
+        self.start_game(id, task, None)
+    }
+
+    fn start_game(
+        self: &Arc<Self>,
+        id: u64,
+        task: Option<usize>,
+        keep: Option<cloud::Side>,
+    ) -> Result<()> {
         if lock(&self.running).contains_key(&id) {
             return Err(Error::Busy("already running".into()));
         }
@@ -1330,6 +1400,19 @@ impl Goggles {
             let mut ended = Ended::Killed;
             let mut started = None;
             let mut go = true;
+            if this.cloud_wanted(id) {
+                this.events
+                    .game_setup(id, Some("Syncing cloud saves…".into()));
+                let synced = this.sync_inner(id, keep, Some(task)).await;
+                this.events.game_setup(id, None);
+                let stopped =
+                    !matches!(kill_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+                if stopped || matches!(synced, Synced::Conflict) {
+                    lock(&this.running).remove(&id);
+                    this.events.game_state(id, false);
+                    return;
+                }
+            }
             if let Some((mut cmd, marker)) = registry {
                 // On a first launch this is also where umu downloads Proton.
                 let mut reg_started = None;
@@ -1393,6 +1476,9 @@ impl Goggles {
             }
             lock(&this.running).remove(&id);
             this.events.game_state(id, false);
+            if this.cloud_wanted(id) {
+                this.sync_inner(id, None, None).await;
+            }
             // Killed by the user never counts.
             let Ended::Exited(status) = ended else { return };
             if let Some(s) = status {
@@ -1453,6 +1539,175 @@ impl Goggles {
                 }
             }
         }
+    }
+
+    // ---- cloud saves ----------------------------------------------------
+
+    /// Whether launching `id` should sync its cloud saves.
+    fn cloud_wanted(&self, id: u64) -> bool {
+        lock(&self.installed)
+            .games
+            .get(&id)
+            .is_some_and(|g| g.os != "linux" && g.options.cloud_saves)
+    }
+
+    /// What GOG says about a game's cloud saves, asked once per run.
+    async fn cloud_game(&self, id: u64) -> Result<Option<Arc<cloud::CloudGame>>> {
+        if let Some(known) = lock(&self.cloud_games).get(&id) {
+            return Ok(known.clone());
+        }
+        let found = cloud::lookup(&self.api, id).await?.map(Arc::new);
+        lock(&self.cloud_games).insert(id, found.clone());
+        Ok(found)
+    }
+
+    /// The game's save folders here, and whether its Wine prefix exists.
+    fn cloud_places(
+        &self,
+        record: &InstalledGame,
+        game: &cloud::CloudGame,
+    ) -> (Vec<cloud::Folder>, Vec<PathBuf>) {
+        let umu = launch::resolve_runner(self.settings().runner).is_some_and(|r| r.is_umu);
+        let user = cloud::windows_user_name(umu, std::env::var("USER").ok().as_deref());
+        let prefix = self.paths.prefixes_dir().join(record.id.to_string());
+        let windows_user = prefix.join("drive_c").join("users").join(user);
+        let places = cloud::Places {
+            game_dir: &record.path,
+            windows_user: &windows_user,
+        };
+        let ready = prefix.join("drive_c").is_dir();
+        let usable = cloud::folders(game, &places, ready);
+        let shown = cloud::folders(game, &places, true)
+            .into_iter()
+            .map(|f| f.root)
+            .collect();
+        (usable, shown)
+    }
+
+    /// A Windows game's cloud saves, or `None` if GOG keeps none for it.
+    /// Needs to be signed in.
+    pub async fn cloud_info(&self, id: u64) -> Result<Option<CloudInfo>> {
+        let record = lock(&self.installed)
+            .games
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound("installed game".into()))?;
+        if record.os == "linux" || !self.api.is_signed_in().await {
+            return Ok(None);
+        }
+        let Some(game) = self.cloud_game(id).await? else {
+            return Ok(None);
+        };
+        let (_, folders) = self.cloud_places(&record, &game);
+        let state: cloud::SyncState =
+            fsutil::load_json_or_default(&self.paths.cloud_dir().join(format!("{id}.json")));
+        Ok(Some(CloudInfo {
+            folders,
+            last_sync: (state.last_sync > 0).then_some(state.last_sync),
+        }))
+    }
+
+    /// Sync a game's cloud saves now. `keep` settles a conflict; without it
+    /// a conflict changes nothing. Results arrive as [`Events::cloud`].
+    pub async fn sync_saves(&self, id: u64, keep: Option<cloud::Side>) {
+        if lock(&self.running).contains_key(&id) {
+            self.events.cloud(
+                id,
+                &CloudEvent::Failed("saves sync when the game quits".into()),
+            );
+            return;
+        }
+        if let Synced::Skipped = self.sync_inner(id, keep, None).await {
+            self.events.cloud(
+                id,
+                &CloudEvent::Failed(
+                    "start the game once first, so its Windows folders exist".into(),
+                ),
+            );
+        }
+    }
+
+    async fn sync_inner(
+        &self,
+        id: u64,
+        keep: Option<cloud::Side>,
+        launch: Option<Option<usize>>,
+    ) -> Synced {
+        let record = lock(&self.installed).games.get(&id).cloned();
+        let Some(record) = record.filter(|r| r.os != "linux") else {
+            return Synced::Skipped;
+        };
+        if !self.api.is_signed_in().await {
+            return Synced::Skipped;
+        }
+        let game = match self.cloud_game(id).await {
+            Ok(Some(g)) => g,
+            Ok(None) => return Synced::Skipped,
+            Err(e) => {
+                tracing::warn!("game {id}: cloud saves not looked up: {e}");
+                self.events.cloud(id, &CloudEvent::Failed(e.to_string()));
+                return Synced::Failed;
+            }
+        };
+        let _one_at_a_time = self.cloud_lock.lock().await;
+        let (folders, _) = self.cloud_places(&record, &game);
+        if folders.is_empty() {
+            return Synced::Skipped;
+        }
+        self.events.cloud(id, &CloudEvent::Syncing);
+        match self.run_sync(id, &game, &folders, keep).await {
+            Ok(out) if !out.conflicts.is_empty() => {
+                tracing::info!("game {id}: cloud saves conflict: {:?}", out.conflicts);
+                self.events.cloud(
+                    id,
+                    &CloudEvent::Conflict {
+                        files: out.conflicts,
+                        launch,
+                    },
+                );
+                Synced::Conflict
+            }
+            Ok(out) => {
+                tracing::info!(
+                    "game {id}: cloud saves synced ({} up, {} down)",
+                    out.uploaded,
+                    out.downloaded
+                );
+                self.events.cloud(
+                    id,
+                    &CloudEvent::Synced {
+                        uploaded: out.uploaded,
+                        downloaded: out.downloaded,
+                    },
+                );
+                Synced::Done
+            }
+            Err(e) => {
+                tracing::warn!("game {id}: cloud saves not synced: {e}");
+                self.events.cloud(id, &CloudEvent::Failed(e.to_string()));
+                Synced::Failed
+            }
+        }
+    }
+
+    async fn run_sync(
+        &self,
+        id: u64,
+        game: &cloud::CloudGame,
+        folders: &[cloud::Folder],
+        keep: Option<cloud::Side>,
+    ) -> Result<cloud::Outcome> {
+        let dir = self.paths.cloud_dir();
+        let backups = dir.join("backups").join(id.to_string());
+        fsutil::create_private_dir(&backups)?;
+        let state_file = dir.join(format!("{id}.json"));
+        let mut state: cloud::SyncState = fsutil::load_json_or_default(&state_file);
+        let session = cloud::Session::open(&self.api, game).await?;
+        let out = cloud::sync(&session, folders, &mut state, keep, &backups).await?;
+        if out.conflicts.is_empty() {
+            fsutil::save_json(&state_file, &state)?;
+        }
+        Ok(out)
     }
 
     fn record_root(&self, record: &InstalledGame) -> PathBuf {

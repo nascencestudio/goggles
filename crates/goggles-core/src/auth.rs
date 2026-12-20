@@ -178,6 +178,28 @@ pub async fn refresh(http: &reqwest::Client, refresh_token: &str) -> Result<Toke
     .await
 }
 
+/// A token for one game's own GOG client (its cloud saves), made from the
+/// session's refresh token. `without_new_session` leaves the session and
+/// its refresh token as they are.
+pub async fn game_token(
+    http: &reqwest::Client,
+    client_id: &str,
+    client_secret: &str,
+    refresh_token: &str,
+) -> Result<Token> {
+    token_request(
+        http,
+        &[
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("without_new_session", "1"),
+        ],
+    )
+    .await
+}
+
 /// Refresh-token persistence in the OS credential store. If no store is
 /// available (e.g. no Secret Service daemon), we fail closed: the session
 /// works but is not remembered. We never fall back to a plaintext file.

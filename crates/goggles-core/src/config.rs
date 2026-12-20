@@ -66,6 +66,11 @@ impl Paths {
     pub fn extras_file(&self) -> PathBuf {
         self.data_dir.join("extras.json")
     }
+    /// What each game's cloud saves looked like at the last sync, and the
+    /// backups of saves a sync replaced.
+    pub fn cloud_dir(&self) -> PathBuf {
+        self.data_dir.join("cloud-saves")
+    }
     pub fn covers_dir(&self) -> PathBuf {
         self.cache_dir.join("covers")
     }

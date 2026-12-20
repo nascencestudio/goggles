@@ -84,7 +84,7 @@ Housekeeping:
 - [x] Game updates: after each refresh, installed games are checked against GOG's installer versions; Update lays the new installer over the game folder (saves kept, undone on failure). Full installers only, no GOG patches. User to test.
 - [ ] DLC management (waiting: no owned game has DLC to test with; plan is to reuse the update merge to lay DLC installers over the game folder)
 - [x] Extras/goodies downloads: Extras section in the details panel; saved as GOG ships them under `<install folder>/Extras/<game>/`. User to test.
-- [ ] Cloud saves
+- [x] Cloud saves (Windows games: automatic sync around play, per-game switch, conflict prompt, backups of replaced saves)
 - [ ] macOS installers
 
 ## Small polish
