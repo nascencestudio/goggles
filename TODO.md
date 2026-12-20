@@ -62,6 +62,9 @@ Other channels:
       AppImage (built on Ubuntu 22.04, pinned type2 runtime) -> **draft** release with SHA256SUMS
       and build provenance. Tag must match Cargo.toml + metainfo. Manual run = artifacts only
 - [x] Manual runs pass (Flatpak ~17 min, AppImage ~6 min); v0.1.0 tagged 2026-12-19
+- [ ] (On hold, 2026-12-19: user wants features finished first.) Publish the v0.1.0 draft
+      release (or delete it and tag a later version), and upload packaging/aur/ to the AUR
+      (user needs an AUR account + SSH key). Bump pkgver/updpkgsums/.SRCINFO if re-tagged
 - [ ] AppImage zsync update info (optional)
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)
