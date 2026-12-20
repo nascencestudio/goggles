@@ -15,8 +15,8 @@ use egui::{
     StrokeKind, TextureHandle, TextureOptions, Vec2, vec2,
 };
 use goggles_core::{
-    Account, Capabilities, Events, GameDetails, GameView, Goggles, JobProgress, LibraryView, Paths,
-    Phase, Runner, Settings, SettingsPatch, auth, launch,
+    Account, Capabilities, Events, ExtraProgress, ExtraState, GameDetails, GameView, Goggles,
+    JobProgress, LibraryView, Paths, Phase, Runner, Settings, SettingsPatch, auth, launch,
 };
 
 use goggles_core::proton::{self, CancellationToken, GeRelease, ProtonBuild, ProtonChoice};
@@ -60,6 +60,7 @@ enum Msg {
     ProtonInstalled(String, Result<(), String>),
     /// How many installed games have an update, after a check.
     UpdatesChecked(Result<usize, String>),
+    Extra(ExtraProgress),
 }
 
 struct UiEvents {
@@ -90,6 +91,9 @@ impl Events for UiEvents {
     fn game_failed(&self, id: u64, reason: String) {
         self.send(Msg::GameFailed(id, reason));
     }
+    fn extra(&self, p: &ExtraProgress) {
+        self.send(Msg::Extra(p.clone()));
+    }
 }
 
 // ---- UI actions ----------------------------------------------------------
@@ -100,6 +104,10 @@ enum Action {
     Install(u64, Option<String>),
     Update(u64),
     Cancel(u64),
+    /// Game, extra.
+    DownloadExtra(u64, u64),
+    CancelExtra(u64, u64),
+    OpenExtras(u64),
     ArmUninstall(u64),
     Uninstall(u64),
     Launch(u64),
@@ -231,6 +239,8 @@ pub struct GogglesApp {
     ge_releases: GeList,
     /// GE-Proton downloads in progress, by folder: done, total, cancel.
     proton_jobs: HashMap<String, (u64, u64, CancellationToken)>,
+    /// Extra downloads: (game, extra) → (bytes done, bytes in all).
+    extra_jobs: HashMap<(u64, u64), (u64, u64)>,
     login: Login,
     toasts: Vec<Toast>,
     actions: Vec<Action>,
@@ -286,6 +296,7 @@ impl GogglesApp {
             proton_used: HashMap::new(),
             ge_releases: GeList::NotLoaded,
             proton_jobs: HashMap::new(),
+            extra_jobs: HashMap::new(),
             login: Login::Idle,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -469,6 +480,35 @@ impl GogglesApp {
                         Err(e) => self.toast(format!("{folder}: {e}"), true),
                     }
                 }
+                Msg::Extra(p) => {
+                    let key = (p.game_id, p.extra_id);
+                    match p.state {
+                        // A late tick after the job ended mustn't bring it back.
+                        ExtraState::Downloading { done, total } => {
+                            if let Some(j) = self.extra_jobs.get_mut(&key) {
+                                *j = (done, total);
+                            }
+                        }
+                        ExtraState::Done => {
+                            self.extra_jobs.remove(&key);
+                            let mut name = String::from("the extra");
+                            if let Some(DetailState::Ready(d)) = self.details.get_mut(&p.game_id)
+                                && let Some(x) = d.extras.iter_mut().find(|x| x.id == p.extra_id)
+                            {
+                                x.downloaded = true;
+                                name = extra_name(&x.name);
+                            }
+                            self.toast(format!("Saved {name}"), false);
+                        }
+                        ExtraState::Failed(e) => {
+                            self.extra_jobs.remove(&key);
+                            self.toast(format!("Couldn't download the extra: {e}"), true);
+                        }
+                        ExtraState::Cancelled => {
+                            self.extra_jobs.remove(&key);
+                        }
+                    }
+                }
                 Msg::UpdatesChecked(r) => match r {
                     // The library reloads by itself if anything changed.
                     Ok(n) => tracing::info!("{n} installed games have updates"),
@@ -624,6 +664,17 @@ impl GogglesApp {
                     Err(e) => self.toast(e.to_string(), true),
                 },
                 Action::Cancel(id) => self.core.cancel(id),
+                Action::DownloadExtra(game, extra) => match self.core.download_extra(game, extra) {
+                    Ok(()) => {
+                        self.extra_jobs.insert((game, extra), (0, 0));
+                    }
+                    Err(e) => self.toast(e.to_string(), true),
+                },
+                Action::CancelExtra(game, extra) => self.core.cancel_extra(game, extra),
+                Action::OpenExtras(game) => match self.core.extras_dir(game) {
+                    Some(dir) => open_external(dir.as_os_str(), &mut self.toasts),
+                    None => self.toast("No extras downloaded yet", true),
+                },
                 Action::ArmUninstall(id) => {
                     self.uninstall_armed = Some((id, Instant::now() + Duration::from_secs(3)))
                 }
@@ -1218,6 +1269,7 @@ impl GogglesApp {
                 ui.add_space(6.0);
 
                 self.detail_actions(ui, &g);
+                self.extras_section(ui, id);
 
                 if let Some(DetailState::Ready(d)) = self.details.get(&id)
                     && !d.description.is_empty()
@@ -1229,6 +1281,96 @@ impl GogglesApp {
                         .show(ui, |ui| {
                             ui.label(RichText::new(&d.description).color(TEXT_DIM));
                         });
+                }
+            });
+    }
+
+    /// The game's extras (manuals, soundtracks, …): download each one, see
+    /// its progress, open the folder they're saved in.
+    fn extras_section(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(DetailState::Ready(d)) = self.details.get(&id) else {
+            return;
+        };
+        if d.extras.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        let title = format!("Extras ({})", d.extras.len());
+        let mut any_saved = false;
+        egui::CollapsingHeader::new(section_title(&title))
+            .id_salt(("extras", id))
+            .show(ui, |ui| {
+                for x in &d.extras {
+                    any_saved |= x.downloaded;
+                    ui.horizontal(|ui| {
+                        let job = self.extra_jobs.get(&(id, x.id));
+                        // Button (or progress) on the right, name filling the rest.
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            match job {
+                                Some(&(done, total)) => {
+                                    if ui
+                                        .add(row_button(ic::icon(ic::XMARK)))
+                                        .on_hover_text("Cancel")
+                                        .clicked()
+                                    {
+                                        self.actions.push(Action::CancelExtra(id, x.id));
+                                    }
+                                    let frac = if total > 0 {
+                                        done as f32 / total as f32
+                                    } else {
+                                        0.0
+                                    };
+                                    ui.add(
+                                        egui::ProgressBar::new(frac.min(1.0))
+                                            .desired_width(70.0)
+                                            .desired_height(6.0)
+                                            .fill(BUSY),
+                                    );
+                                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                                }
+                                None => {
+                                    let (glyph, hint) = if x.downloaded {
+                                        (ic::CHECK_CIRCLE, "Saved. Click to download it again")
+                                    } else {
+                                        (ic::DOWNLOAD, "Download")
+                                    };
+                                    let color = if x.downloaded { INSTALLED } else { TEXT };
+                                    if ui
+                                        .add(row_button(ic::icon(glyph).color(color)))
+                                        .on_hover_text(hint)
+                                        .clicked()
+                                    {
+                                        self.actions.push(Action::DownloadExtra(id, x.id));
+                                    }
+                                }
+                            }
+                            ui.label(
+                                RichText::new(fmt_bytes(x.size))
+                                    .color(TEXT_FAINT)
+                                    .size(11.0),
+                            );
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(extra_name(&x.name)).color(TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                    });
+                }
+                ui.label(
+                    RichText::new("Saved as GOG ships them, in Extras under your install folder.")
+                        .color(TEXT_FAINT)
+                        .size(11.0),
+                );
+                if any_saved
+                    && ui
+                        .button(ic::label(ic::FOLDER_OPEN, "Open extras folder"))
+                        .clicked()
+                {
+                    self.actions.push(Action::OpenExtras(id));
                 }
             });
     }
@@ -1399,7 +1541,7 @@ impl GogglesApp {
                 .is_some_and(|t| t.iter().any(|t| t.dosbox));
             if inst.os == "windows" || is_dos {
                 ui.add_space(6.0);
-                egui::CollapsingHeader::new(RichText::new("Compatibility").color(TEXT_DIM).size(12.0))
+                egui::CollapsingHeader::new(section_title("Compatibility"))
                     .id_salt(("compat", id))
                     .show(ui, |ui| {
                         let mut o = inst.options;
@@ -1571,7 +1713,7 @@ impl GogglesApp {
                         ui.label(RichText::new(title).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .small_button(ic::icon(ic::XMARK))
+                                .add(row_button(ic::icon(ic::XMARK)))
                                 .on_hover_text("Cancel")
                                 .clicked()
                             {
@@ -1763,7 +1905,7 @@ impl GogglesApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if b.downloaded_here {
                         if ui
-                            .small_button(ic::label(ic::TRASH, "Remove"))
+                            .add(row_button(ic::label(ic::TRASH, "Remove")))
                             .on_hover_text("Delete this build. Games set to it go back to the default.")
                             .clicked()
                         {
@@ -1818,7 +1960,7 @@ impl GogglesApp {
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if let Some((done, total, _)) = self.proton_jobs.get(&rel.folder) {
-                                        if ui.small_button(ic::icon(ic::XMARK)).on_hover_text("Cancel").clicked() {
+                                        if ui.add(row_button(ic::icon(ic::XMARK))).on_hover_text("Cancel").clicked() {
                                             self.actions.push(Action::CancelProton(rel.folder.clone()));
                                         }
                                         let f = (*done as f64 / (*total).max(1) as f64) as f32;
@@ -1830,7 +1972,7 @@ impl GogglesApp {
                                     } else if self.proton_builds.iter().any(|b| b.name == rel.folder) {
                                         ui.label(ic::styled(ic::CHECK_CIRCLE, "Installed", 12.0, INSTALLED));
                                     } else if ui
-                                        .small_button(ic::label(ic::DOWNLOAD, "Download"))
+                                        .add(row_button(ic::label(ic::DOWNLOAD, "Download")))
                                         .on_hover_text("Checked against GE's SHA-512 and GitHub's SHA-256 before it's unpacked")
                                         .clicked()
                                     {
@@ -2116,6 +2258,28 @@ async fn login_from_url(core: &Goggles, raw: &str) -> Result<Account, String> {
 }
 
 /// GOG's purple, from the primary buttons of gog.com's dark theme.
+/// Heading of a collapsible section in the details panel.
+fn section_title(text: &str) -> RichText {
+    RichText::new(text).color(TEXT).size(15.0).strong()
+}
+
+/// A compact button for list rows (extras, Proton builds, downloads):
+/// smaller than the main actions but with room around its icon.
+fn row_button<'a>(content: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    egui::Button::new(content).min_size(vec2(30.0, 26.0))
+}
+
+/// GOG names extras in lower case ("comic book"); capitalize the first
+/// letter for display.
+fn extra_name(name: &str) -> String {
+    let name = name.trim();
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => "Extra".into(),
+    }
+}
+
 /// A GOG version string for display: "v1.2", but some versions already
 /// start with a "v" ("v1.1.6.02"), and some are words or build tags.
 fn version_label(v: &str) -> String {
@@ -2703,6 +2867,13 @@ fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_names() {
+        assert_eq!(extra_name("comic book"), "Comic book");
+        assert_eq!(extra_name("HD wallpapers"), "HD wallpapers");
+        assert_eq!(extra_name("  "), "Extra");
+    }
 
     #[test]
     fn version_labels() {

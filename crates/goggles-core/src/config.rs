@@ -63,6 +63,9 @@ impl Paths {
     pub fn installed_file(&self) -> PathBuf {
         self.data_dir.join("installed.json")
     }
+    pub fn extras_file(&self) -> PathBuf {
+        self.data_dir.join("extras.json")
+    }
     pub fn covers_dir(&self) -> PathBuf {
         self.cache_dir.join("covers")
     }

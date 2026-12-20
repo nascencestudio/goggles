@@ -50,6 +50,24 @@ pub trait Events: Send + Sync + 'static {
     fn game_setup(&self, _id: u64, _note: Option<String>) {}
     /// The game closed right after starting; `reason` is a short sentence.
     fn game_failed(&self, _id: u64, _reason: String) {}
+    /// Progress of an extra's download (see [`Goggles::download_extra`]).
+    fn extra(&self, _progress: &ExtraProgress) {}
+}
+
+/// Where an extra's download is at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum ExtraState {
+    Downloading { done: u64, total: u64 },
+    Done,
+    Failed(String),
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtraProgress {
+    pub game_id: u64,
+    pub extra_id: u64,
+    pub state: ExtraState,
 }
 
 /// How a supervised process ended.
@@ -146,6 +164,22 @@ struct InstalledDb {
     games: BTreeMap<u64, InstalledGame>,
 }
 
+/// Downloaded extras: game → extra → the files it was saved as.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ExtrasDb {
+    games: BTreeMap<u64, BTreeMap<u64, Vec<PathBuf>>>,
+}
+
+impl ExtrasDb {
+    /// Downloaded, and its files are all still there.
+    fn has(&self, game: u64, extra: u64) -> bool {
+        self.games
+            .get(&game)
+            .and_then(|g| g.get(&extra))
+            .is_some_and(|files| !files.is_empty() && files.iter().all(|f| f.is_file()))
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct LibraryCache {
     fetched_at: u64,
@@ -200,6 +234,19 @@ pub struct GameDetails {
     pub installers: Vec<InstallerView>,
     /// The installer we'd pick by default, if any is usable here.
     pub recommended: Option<String>,
+    /// Extras GOG offers for the game (empty when signed out).
+    pub extras: Vec<ExtraView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtraView {
+    pub id: u64,
+    pub name: String,
+    /// GOG's category: "manuals", "audio", "wallpapers", …
+    pub kind: String,
+    /// Rounded to whole MiB by GOG.
+    pub size: u64,
+    pub downloaded: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -235,6 +282,8 @@ pub struct Goggles {
     owned_at_refresh: Mutex<Option<HashSet<u64>>>,
     /// Installed games GOG has a newer version of (see `check_updates`).
     updates: Mutex<HashMap<u64, GameUpdate>>,
+    extras: Mutex<ExtrasDb>,
+    extra_jobs: Mutex<HashMap<(u64, u64), CancellationToken>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -253,6 +302,7 @@ impl Goggles {
         let settings = Settings::load(&paths);
         let library: LibraryCache = fsutil::load_json_or_default(&paths.library_file());
         let installed: InstalledDb = fsutil::load_json_or_default(&paths.installed_file());
+        let extras: ExtrasDb = fsutil::load_json_or_default(&paths.extras_file());
         let slots = settings.parallel_games as usize;
         Ok(Arc::new(Goggles {
             covers: covers::CoverCache::new(paths.covers_dir(), http.clone()),
@@ -266,6 +316,8 @@ impl Goggles {
             running: Mutex::new(HashMap::new()),
             owned_at_refresh: Mutex::new(None),
             updates: Mutex::new(HashMap::new()),
+            extras: Mutex::new(extras),
+            extra_jobs: Mutex::new(HashMap::new()),
             paths,
         }))
     }
@@ -436,6 +488,7 @@ impl Goggles {
                     description: g.description.clone(),
                     installers: Vec::new(),
                     recommended: None,
+                    extras: Vec::new(),
                 });
                 saved.ok_or(e)
             }
@@ -507,12 +560,33 @@ impl Goggles {
         } else {
             description
         };
+        let extras = {
+            let db = lock(&self.extras);
+            p.downloads
+                .bonus_content
+                .iter()
+                .filter(|b| !b.files.is_empty())
+                .map(|b| ExtraView {
+                    id: b.id,
+                    name: b.name.clone(),
+                    kind: b.kind.clone(),
+                    size: b
+                        .files
+                        .iter()
+                        .map(|f| f.size)
+                        .sum::<u64>()
+                        .max(b.total_size),
+                    downloaded: db.has(id, b.id),
+                })
+                .collect()
+        };
         Ok(GameDetails {
             id: p.id,
             title: p.title,
             description,
             installers,
             recommended,
+            extras,
         })
     }
 
@@ -942,6 +1016,151 @@ impl Goggles {
             return Err(Error::Cancelled);
         }
         Ok(dl_dir)
+    }
+
+    // ---- extras --------------------------------------------------------
+
+    /// Download one of a game's extras into `Extras/<game>/` under the
+    /// install folder. Progress arrives through [`Events::extra`].
+    pub fn download_extra(self: &Arc<Self>, game: u64, extra: u64) -> Result<()> {
+        let cancel = CancellationToken::new();
+        {
+            let mut jobs = lock(&self.extra_jobs);
+            if jobs.contains_key(&(game, extra)) {
+                return Err(Error::Busy("already downloading".into()));
+            }
+            jobs.insert((game, extra), cancel.clone());
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let result = this.run_extra(game, extra, &cancel).await;
+            lock(&this.extra_jobs).remove(&(game, extra));
+            let state = match result {
+                Ok(()) => ExtraState::Done,
+                Err(Error::Cancelled) => ExtraState::Cancelled,
+                Err(e) => {
+                    tracing::error!("download of extra {extra} of {game} failed: {e}");
+                    ExtraState::Failed(e.to_string())
+                }
+            };
+            this.events.extra(&ExtraProgress {
+                game_id: game,
+                extra_id: extra,
+                state,
+            });
+        });
+        Ok(())
+    }
+
+    pub fn cancel_extra(&self, game: u64, extra: u64) {
+        if let Some(c) = lock(&self.extra_jobs).get(&(game, extra)) {
+            c.cancel();
+        }
+    }
+
+    /// The folder a game's extras were saved in, if any were.
+    pub fn extras_dir(&self, game: u64) -> Option<PathBuf> {
+        lock(&self.extras)
+            .games
+            .get(&game)?
+            .values()
+            .flatten()
+            .find_map(|f| f.parent().filter(|d| d.is_dir()).map(PathBuf::from))
+    }
+
+    async fn run_extra(&self, game: u64, extra: u64, cancel: &CancellationToken) -> Result<()> {
+        // Fresh from GOG: download links are only handed out to the owner.
+        let product = self.api.product(game).await?;
+        let bonus = product
+            .downloads
+            .bonus_content
+            .iter()
+            .find(|b| b.id == extra)
+            .ok_or_else(|| Error::NotFound("extra".into()))?;
+        // Ids name the partial files, so make them unique per extra.
+        let files: Vec<api::InstallerFile> = bonus
+            .files
+            .iter()
+            .map(|f| api::InstallerFile {
+                id: format!("{extra}-{}", f.id),
+                size: f.size,
+                downlink: f.downlink.clone(),
+            })
+            .collect();
+        if files.is_empty() {
+            return Err(Error::Install("this extra has no files".into()));
+        }
+        let settings = self.settings();
+        let root = settings.install_root.clone();
+        if !root.is_dir() && root != Paths::default_install_root() {
+            return Err(Error::Install(format!(
+                "the install folder {} isn't there. If it's on another drive, check that the drive is mounted",
+                root.display()
+            )));
+        }
+        let work = root
+            .join(".goggles-downloads")
+            .join(format!("{game}-extra-{extra}"));
+        let dest = root
+            .join("Extras")
+            .join(fsutil::safe_dir_name(&product.title, game));
+
+        let total = files
+            .iter()
+            .map(|f| f.size)
+            .sum::<u64>()
+            .max(bonus.total_size);
+        let received = Arc::new(AtomicU64::new(0));
+        let stop = cancel.child_token();
+        let reporter = {
+            let (received, stop, events) = (
+                Arc::clone(&received),
+                stop.clone(),
+                Arc::clone(&self.events),
+            );
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_millis(250));
+                loop {
+                    tokio::select! {
+                        _ = stop.cancelled() => break,
+                        _ = tick.tick() => {}
+                    }
+                    events.extra(&ExtraProgress {
+                        game_id: game,
+                        extra_id: extra,
+                        state: ExtraState::Downloading {
+                            done: received.load(Ordering::Relaxed),
+                            total,
+                        },
+                    });
+                }
+            })
+        };
+        let opts = download::DownloadOptions {
+            parallel_files: settings.parallel_files as usize,
+            require_checksums: settings.require_checksums,
+        };
+        let got =
+            download::download_files(&self.api, &files, &work, &opts, cancel, &received).await;
+        stop.cancel();
+        let _ = reporter.await;
+        let got = got?;
+
+        tokio::fs::create_dir_all(&dest).await?;
+        let mut placed = Vec::with_capacity(got.len());
+        for file in got {
+            let name = file
+                .file_name()
+                .ok_or_else(|| Error::UnsafePath(file.display().to_string()))?;
+            let to = dest.join(name);
+            tokio::fs::rename(&file, &to).await?;
+            placed.push(to);
+        }
+        let _ = tokio::fs::remove_dir_all(&work).await;
+        let mut db = lock(&self.extras);
+        db.games.entry(game).or_default().insert(extra, placed);
+        fsutil::save_json(&self.paths.extras_file(), &*db)?;
+        Ok(())
     }
 
     pub async fn uninstall(&self, id: u64) -> Result<()> {
@@ -1428,6 +1647,25 @@ fn pick_installer<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extras_count_as_downloaded_only_while_their_files_exist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("manual.pdf");
+        std::fs::write(&file, b"pdf").unwrap();
+        let mut db = ExtrasDb::default();
+        db.games
+            .entry(1)
+            .or_default()
+            .insert(10, vec![file.clone()]);
+        db.games.entry(1).or_default().insert(11, Vec::new());
+        assert!(db.has(1, 10));
+        assert!(!db.has(1, 11));
+        assert!(!db.has(1, 12));
+        assert!(!db.has(2, 10));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!db.has(1, 10));
+    }
 
     #[test]
     fn updates_need_the_same_installer_with_a_new_version() {

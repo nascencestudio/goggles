@@ -38,10 +38,22 @@ pub async fn download_installer(
     cancel: &CancellationToken,
     received: &Arc<AtomicU64>,
 ) -> Result<Vec<PathBuf>> {
+    download_files(api, &installer.files, dir, opts, cancel, received).await
+}
+
+/// Download `files` into `dir`, as [`download_installer`] does. Each file's
+/// `id` names its partial and marker files, so ids must be unique in `dir`.
+pub async fn download_files(
+    api: &Arc<GogClient>,
+    files: &[InstallerFile],
+    dir: &Path,
+    opts: &DownloadOptions,
+    cancel: &CancellationToken,
+    received: &Arc<AtomicU64>,
+) -> Result<Vec<PathBuf>> {
     fsutil::create_private_dir(dir)?;
     let limit = Arc::new(tokio::sync::Semaphore::new(opts.parallel_files.max(1)));
-    let tasks: Vec<_> = installer
-        .files
+    let tasks: Vec<_> = files
         .iter()
         .cloned()
         .map(|file| {

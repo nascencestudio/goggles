@@ -390,6 +390,32 @@ pub struct ProductDetails {
 pub struct Downloads {
     #[serde(default)]
     pub installers: Vec<Installer>,
+    /// Extras ("goodies"): manuals, soundtracks, artwork…
+    #[serde(default)]
+    pub bonus_content: Vec<BonusContent>,
+}
+
+/// One extra. Its sizes are rounded to whole MiB, like installers'.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BonusContent {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    /// "manuals", "audio", "wallpapers", …
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub total_size: u64,
+    #[serde(default)]
+    pub files: Vec<BonusFile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BonusFile {
+    pub id: u64,
+    #[serde(default)]
+    pub size: u64,
+    pub downlink: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -562,6 +588,23 @@ mod tests {
             "patches":[]},"description":{"lead":"<b>Hi</b>","full":null}}"#;
         let p: ProductDetails = serde_json::from_str(json).unwrap();
         assert_eq!(p.downloads.installers[0].files.len(), 1);
+    }
+
+    #[test]
+    fn extras_parse() {
+        // Shape from api.gog.com/products/1207658695?expand=downloads.
+        let json = r#"{"id":5,"title":"X","downloads":{"installers":[],"bonus_content":[
+            {"id":6003,"name":"comic book","type":"artworks","count":1,"total_size":12582912,
+             "files":[{"id":6003,"size":12582912,"downlink":"https://api.gog.com/products/5/downlink/product_bonus/6003"}]},
+            {"id":7,"name":"","type":"audio","count":0,"total_size":0,"files":[]}]}}"#;
+        let p: ProductDetails = serde_json::from_str(json).unwrap();
+        let b = &p.downloads.bonus_content;
+        assert_eq!(b.len(), 2);
+        assert_eq!(
+            (b[0].id, b[0].kind.as_str(), b[0].files[0].id),
+            (6003, "artworks", 6003)
+        );
+        assert!(b[1].files.is_empty());
     }
 
     #[test]
