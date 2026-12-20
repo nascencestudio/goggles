@@ -174,6 +174,16 @@ pub struct InstalledView {
     pub available: bool,
     pub options: GameOptions,
     pub proton: proton::ProtonChoice,
+    /// A newer version GOG offers, if the last check found one.
+    pub update: Option<GameUpdate>,
+}
+
+/// A newer version of an installed game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GameUpdate {
+    pub version: String,
+    /// Download size in bytes.
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,6 +233,8 @@ pub struct Goggles {
     /// What the account owned at the last library refresh, to count new
     /// purchases against (see `new_purchases`).
     owned_at_refresh: Mutex<Option<HashSet<u64>>>,
+    /// Installed games GOG has a newer version of (see `check_updates`).
+    updates: Mutex<HashMap<u64, GameUpdate>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -253,6 +265,7 @@ impl Goggles {
             game_slots: Arc::new(Semaphore::new(slots)),
             running: Mutex::new(HashMap::new()),
             owned_at_refresh: Mutex::new(None),
+            updates: Mutex::new(HashMap::new()),
             paths,
         }))
     }
@@ -276,6 +289,7 @@ impl Goggles {
         self.api.logout().await?;
         *write(&self.library) = LibraryCache::default();
         *lock(&self.owned_at_refresh) = None;
+        lock(&self.updates).clear();
         let _ = std::fs::remove_file(self.paths.library_file());
         self.events.library_changed();
         Ok(())
@@ -292,6 +306,7 @@ impl Goggles {
         let lib = read(&self.library);
         let installed = lock(&self.installed);
         let running = lock(&self.running);
+        let updates = lock(&self.updates);
         let mut games: Vec<GameView> = lib
             .games
             .iter()
@@ -301,7 +316,10 @@ impl Goggles {
                 category: p.category.clone(),
                 platforms: p.works_on,
                 has_cover: !p.image.is_empty(),
-                installed: installed.games.get(&p.id).map(installed_view),
+                installed: installed
+                    .games
+                    .get(&p.id)
+                    .map(|g| installed_view(g, &updates)),
                 running: running.contains_key(&p.id),
             })
             .collect();
@@ -314,7 +332,7 @@ impl Goggles {
                     category: String::new(),
                     platforms: WorksOn::default(),
                     has_cover: !g.image.is_empty(),
-                    installed: Some(installed_view(g)),
+                    installed: Some(installed_view(g, &updates)),
                     running: running.contains_key(&g.id),
                 });
             }
@@ -440,6 +458,9 @@ impl Goggles {
 
     async fn live_details(&self, id: u64) -> Result<GameDetails> {
         let p = self.api.product(id).await?;
+        if self.note_update(id, &p.downloads.installers) {
+            self.events.library_changed();
+        }
         let caps = self.capabilities();
         let lang = read(&self.settings).language.clone();
         let installers: Vec<InstallerView> = p
@@ -535,6 +556,31 @@ impl Goggles {
         if lock(&self.installed).games.contains_key(&id) {
             return Err(Error::Busy("already installed".into()));
         }
+        self.start_job(id, "install", move |this, cancel| async move {
+            this.run_install(id, installer_id, &cancel).await
+        })
+    }
+
+    /// Update an installed game to the version GOG offers now (see
+    /// [`InstalledView::update`]). Progress arrives like an install's.
+    pub fn update(self: &Arc<Self>, id: u64) -> Result<()> {
+        if !lock(&self.installed).games.contains_key(&id) {
+            return Err(Error::NotFound("installed game".into()));
+        }
+        if lock(&self.running).contains_key(&id) {
+            return Err(Error::Busy("quit the game before updating it".into()));
+        }
+        self.start_job(id, "update", move |this, cancel| async move {
+            this.run_update(id, &cancel).await
+        })
+    }
+
+    /// Run a download job for `id` in the background, one per game.
+    fn start_job<F, Fut>(self: &Arc<Self>, id: u64, what: &'static str, run: F) -> Result<()>
+    where
+        F: FnOnce(Arc<Self>, CancellationToken) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
         let cancel = CancellationToken::new();
         {
             let mut jobs = lock(&self.jobs);
@@ -546,7 +592,7 @@ impl Goggles {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             this.emit(id, Phase::Queued, 0, 0, 0, None);
-            let result = this.run_install(id, installer_id, &cancel).await;
+            let result = run(Arc::clone(&this), cancel).await;
             lock(&this.jobs).remove(&id);
             match result {
                 Ok(()) => {
@@ -555,7 +601,7 @@ impl Goggles {
                 }
                 Err(Error::Cancelled) => this.emit(id, Phase::Cancelled, 0, 0, 0, None),
                 Err(e) => {
-                    tracing::error!("install of {id} failed: {e}");
+                    tracing::error!("{what} of {id} failed: {e}");
                     this.emit(id, Phase::Failed, 0, 0, 0, Some(e.to_string()));
                 }
             }
@@ -629,6 +675,185 @@ impl Goggles {
             )));
         }
         fsutil::create_private_dir(&root)?;
+        let staging = root
+            .join(".goggles-downloads")
+            .join(format!("{id}-staging"));
+        let dl_dir = self
+            .fetch_and_unpack(id, &installer, &root, &staging, &settings, cancel)
+            .await?;
+        let dir_name = fsutil::safe_dir_name(&product.title, id);
+        let final_dir = {
+            let (s, r) = (staging.clone(), root.clone());
+            tokio::task::spawn_blocking(move || install::finalize(&s, &r, &dir_name, id)).await??
+        };
+        let size = {
+            let d = final_dir.clone();
+            tokio::task::spawn_blocking(move || install::dir_size(&d)).await?
+        };
+
+        let record = InstalledGame {
+            id,
+            title: product.title.clone(),
+            os: installer.os.clone(),
+            version: installer.version.clone(),
+            installer_id: installer.id.clone(),
+            root: root.clone(),
+            path: final_dir,
+            size,
+            installed_at: auth::now(),
+            options: GameOptions::default(),
+            image: read(&self.library)
+                .games
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.image.clone())
+                .unwrap_or_default(),
+            description: String::new(),
+            proton: proton::ProtonChoice::default(),
+        };
+        {
+            let mut db = lock(&self.installed);
+            db.games.insert(id, record);
+            fsutil::save_json(&self.paths.installed_file(), &*db)?;
+        }
+        if !settings.keep_installers {
+            let _ = tokio::fs::remove_dir_all(&dl_dir).await;
+        }
+        Ok(())
+    }
+
+    async fn run_update(&self, id: u64, cancel: &CancellationToken) -> Result<()> {
+        let _slot = tokio::select! {
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            p = Arc::clone(&self.game_slots).acquire_owned() => p.map_err(|_| Error::Cancelled)?,
+        };
+        self.emit(id, Phase::Preparing, 0, 0, 0, None);
+        let record = lock(&self.installed)
+            .games
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound("installed game".into()))?;
+        let product = self.api.product(id).await?;
+        // Same installer as before (same OS and language), newer version.
+        let installer = product
+            .downloads
+            .installers
+            .iter()
+            .find(|i| i.id == record.installer_id && i.os == record.os)
+            .ok_or_else(|| {
+                Error::Install(
+                    "GOG no longer offers the installer this game came from; reinstall it to get the new version"
+                        .into(),
+                )
+            })?
+            .clone();
+        if !installer_usable(&installer, &self.capabilities()) {
+            return Err(Error::Install(
+                "updating Windows games needs innoextract".into(),
+            ));
+        }
+        let root = self.record_root(&record);
+        if !fsutil::is_strictly_inside(&root, &record.path) {
+            return Err(Error::Install(format!(
+                "the game folder {} isn't there. If it's on another drive, check that the drive is mounted",
+                record.path.display()
+            )));
+        }
+        let downloads = root.join(".goggles-downloads");
+        fsutil::create_private_dir(&downloads)?;
+        let staging = downloads.join(format!("{id}-update"));
+        let settings = self.settings();
+        let dl_dir = self
+            .fetch_and_unpack(id, &installer, &root, &staging, &settings, cancel)
+            .await?;
+
+        // From here on the game folder changes, so the game must stay shut
+        // (launch refuses while the job runs) and cancelling no longer
+        // applies: the merge is quick and undoes itself if it fails.
+        if lock(&self.running).contains_key(&id) {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(Error::Busy("quit the game before updating it".into()));
+        }
+        let backup = downloads.join(format!("{id}-backup"));
+        let merged = {
+            let (s, g, b) = (staging.clone(), record.path.clone(), backup);
+            tokio::task::spawn_blocking(move || install::apply_update(&s, &g, &b)).await?
+        };
+        // What's left in staging is empty folders (and everything, if the
+        // merge failed).
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        merged?;
+        let size = {
+            let d = record.path.clone();
+            tokio::task::spawn_blocking(move || install::dir_size(&d)).await?
+        };
+        self.sync_installed(|g| {
+            (g.id == id).then(|| {
+                g.version.clone_from(&installer.version);
+                g.size = size;
+            })
+        })?;
+        lock(&self.updates).remove(&id);
+        if !settings.keep_installers {
+            let _ = tokio::fs::remove_dir_all(&dl_dir).await;
+        }
+        Ok(())
+    }
+
+    /// Ask GOG whether installed games have newer versions. One request per
+    /// installed game, a few at a time. Returns how many have an update.
+    pub async fn check_updates(&self) -> Result<usize> {
+        use futures_util::StreamExt;
+        if !self.api.is_signed_in().await {
+            return Ok(0);
+        }
+        let ids: Vec<u64> = lock(&self.installed).games.keys().copied().collect();
+        let products: Vec<_> = futures_util::stream::iter(ids)
+            .map(|id| async move { (id, self.api.product(id).await) })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+        let mut changed = false;
+        for (id, product) in products {
+            match product {
+                Ok(p) => changed |= self.note_update(id, &p.downloads.installers),
+                Err(e) => tracing::warn!("couldn't check {id} for updates: {e}"),
+            }
+        }
+        if changed {
+            self.events.library_changed();
+        }
+        Ok(lock(&self.updates).len())
+    }
+
+    /// Record whether `installers` (fresh from GOG) has a newer version of
+    /// installed game `id`. True if that changed what we knew.
+    fn note_update(&self, id: u64, installers: &[Installer]) -> bool {
+        let found = lock(&self.installed)
+            .games
+            .get(&id)
+            .and_then(|g| update_from(g, installers));
+        let mut updates = lock(&self.updates);
+        let before = updates.get(&id).cloned();
+        match found.clone() {
+            Some(u) => updates.insert(id, u),
+            None => updates.remove(&id),
+        };
+        before != found
+    }
+
+    /// Download `installer` into the downloads folder under `root` and
+    /// unpack it into `staging` (replaced if it's there). Returns the
+    /// download folder, for `keep_installers`.
+    async fn fetch_and_unpack(
+        &self,
+        id: u64,
+        installer: &Installer,
+        root: &std::path::Path,
+        staging: &std::path::Path,
+        settings: &Settings,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf> {
         let key = fsutil::safe_file_name(&installer.id)
             .ok_or_else(|| Error::UnsafePath(installer.id.clone()))?;
         let dl_dir = root.join(".goggles-downloads").join(format!("{id}-{key}"));
@@ -679,7 +904,7 @@ impl Goggles {
             require_checksums: settings.require_checksums,
         };
         let files =
-            download::download_installer(&self.api, &installer, &dl_dir, &opts, cancel, &received)
+            download::download_installer(&self.api, installer, &dl_dir, &opts, cancel, &received)
                 .await;
         reporter_stop.cancel();
         let _ = reporter.await;
@@ -691,78 +916,40 @@ impl Goggles {
 
         // Install into a staging dir, then move into place.
         self.emit(id, Phase::Installing, total, total, 0, None);
-        let staging = root
-            .join(".goggles-downloads")
-            .join(format!("{id}-staging"));
         if staging.exists() {
-            std::fs::remove_dir_all(&staging)?;
+            std::fs::remove_dir_all(staging)?;
         }
         let log = self.paths.logs_dir().join(format!("{id}-install.log"));
         let install_result = match installer.os.as_str() {
             "linux" => {
-                let (src, dst) = (first.clone(), staging.clone());
+                let (src, dst) = (first.clone(), staging.to_path_buf());
                 tokio::task::spawn_blocking(move || install::extract_linux_installer(&src, &dst))
                     .await?
             }
             "windows" => {
                 let inno = launch::which("innoextract")
                     .ok_or_else(|| Error::Install("innoextract not found".into()))?;
-                install::extract_windows_installer(&inno, &first, &staging, &log).await
+                install::extract_windows_installer(&inno, &first, staging, &log).await
             }
             os => Err(Error::Install(format!("{os} installers are not supported"))),
         };
         if let Err(e) = install_result {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = std::fs::remove_dir_all(staging);
             return Err(e);
         }
         if cancel.is_cancelled() {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = std::fs::remove_dir_all(staging);
             return Err(Error::Cancelled);
         }
-        let dir_name = fsutil::safe_dir_name(&product.title, id);
-        let final_dir = {
-            let (s, r) = (staging.clone(), root.clone());
-            tokio::task::spawn_blocking(move || install::finalize(&s, &r, &dir_name, id)).await??
-        };
-        let size = {
-            let d = final_dir.clone();
-            tokio::task::spawn_blocking(move || install::dir_size(&d)).await?
-        };
-
-        let record = InstalledGame {
-            id,
-            title: product.title.clone(),
-            os: installer.os.clone(),
-            version: installer.version.clone(),
-            installer_id: installer.id.clone(),
-            root: root.clone(),
-            path: final_dir,
-            size,
-            installed_at: auth::now(),
-            options: GameOptions::default(),
-            image: read(&self.library)
-                .games
-                .iter()
-                .find(|p| p.id == id)
-                .map(|p| p.image.clone())
-                .unwrap_or_default(),
-            description: String::new(),
-            proton: proton::ProtonChoice::default(),
-        };
-        {
-            let mut db = lock(&self.installed);
-            db.games.insert(id, record);
-            fsutil::save_json(&self.paths.installed_file(), &*db)?;
-        }
-        if !settings.keep_installers {
-            let _ = tokio::fs::remove_dir_all(&dl_dir).await;
-        }
-        Ok(())
+        Ok(dl_dir)
     }
 
     pub async fn uninstall(&self, id: u64) -> Result<()> {
         if lock(&self.running).contains_key(&id) {
             return Err(Error::Busy("quit the game before uninstalling it".into()));
+        }
+        if lock(&self.jobs).contains_key(&id) {
+            return Err(Error::Busy("wait for the update to finish".into()));
         }
         let record = lock(&self.installed)
             .games
@@ -832,6 +1019,9 @@ impl Goggles {
     pub fn launch_task(self: &Arc<Self>, id: u64, task: Option<usize>) -> Result<()> {
         if lock(&self.running).contains_key(&id) {
             return Err(Error::Busy("already running".into()));
+        }
+        if lock(&self.jobs).contains_key(&id) {
+            return Err(Error::Busy("wait for the update to finish".into()));
         }
         let record = lock(&self.installed)
             .games
@@ -1167,7 +1357,7 @@ fn count_new(base: &mut Option<HashSet<u64>>, now: Vec<u64>) -> usize {
     }
 }
 
-fn installed_view(g: &InstalledGame) -> InstalledView {
+fn installed_view(g: &InstalledGame, updates: &HashMap<u64, GameUpdate>) -> InstalledView {
     InstalledView {
         os: g.os.clone(),
         version: g.version.clone(),
@@ -1176,7 +1366,29 @@ fn installed_view(g: &InstalledGame) -> InstalledView {
         available: g.path.is_dir(),
         options: g.options,
         proton: g.proton.clone(),
+        update: updates.get(&g.id).cloned(),
     }
+}
+
+/// The newer version in `installers` of installed game `g`, if there is
+/// one: the same installer (OS and language) with a different version.
+/// GOG version strings have no common format, so any change counts; with
+/// no version on either side there's nothing to compare.
+fn update_from(g: &InstalledGame, installers: &[Installer]) -> Option<GameUpdate> {
+    let now = installers
+        .iter()
+        .find(|i| i.id == g.installer_id && i.os == g.os)?;
+    let new = now.version.as_deref()?.trim();
+    let old = g.version.as_deref()?.trim();
+    (!new.is_empty() && new != old).then(|| GameUpdate {
+        version: new.to_owned(),
+        size: now
+            .files
+            .iter()
+            .map(|f| f.size)
+            .sum::<u64>()
+            .max(now.total_size),
+    })
 }
 
 fn installer_usable(i: &Installer, caps: &Capabilities) -> bool {
@@ -1216,6 +1428,56 @@ fn pick_installer<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updates_need_the_same_installer_with_a_new_version() {
+        let installer = |id: &str, os: &str, version: Option<&str>| Installer {
+            id: id.into(),
+            name: String::new(),
+            os: os.into(),
+            language: "en".into(),
+            language_full: String::new(),
+            version: version.map(Into::into),
+            total_size: 700,
+            files: vec![api::InstallerFile {
+                id: "f".into(),
+                size: 900,
+                downlink: String::new(),
+            }],
+        };
+        let game = |version: Option<&str>| InstalledGame {
+            id: 1,
+            title: "T".into(),
+            os: "windows".into(),
+            version: version.map(Into::into),
+            installer_id: "installer_windows_en".into(),
+            root: PathBuf::new(),
+            path: PathBuf::new(),
+            size: 0,
+            installed_at: 0,
+            options: GameOptions::default(),
+            image: String::new(),
+            description: String::new(),
+            proton: proton::ProtonChoice::default(),
+        };
+        let now = [
+            installer("installer_linux_en", "linux", Some("9.9")),
+            installer("installer_windows_en", "windows", Some("1.0.3.8 ")),
+        ];
+        assert_eq!(
+            update_from(&game(Some("1.0.3.7")), &now),
+            Some(GameUpdate {
+                version: "1.0.3.8".into(),
+                size: 900
+            })
+        );
+        assert_eq!(update_from(&game(Some("1.0.3.8")), &now), None);
+        assert_eq!(update_from(&game(None), &now), None);
+        let gone = [installer("installer_windows_de", "windows", Some("2.0"))];
+        assert_eq!(update_from(&game(Some("1.0")), &gone), None);
+        let unversioned = [installer("installer_windows_en", "windows", None)];
+        assert_eq!(update_from(&game(Some("1.0")), &unversioned), None);
+    }
 
     #[test]
     fn new_purchases_are_counted_against_the_last_refresh() {

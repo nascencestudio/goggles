@@ -1,9 +1,11 @@
-//! Font Awesome Free 6.7.2 icons (Solid + Brands), embedded as fallback fonts
-//! so they can sit inline in any label: `format!("{PLAY}  Play")`.
+//! Font Awesome Free 6.7.2 icons (Solid + Brands), embedded as their own
+//! font family: a glyph only draws when set in [`family()`] (see [`styled`]);
+//! in plain text it shows as a missing-glyph box.
 //! Codepoints come from FA's metadata/icons.yml.
 
 // Solid
 pub const CHECK_CIRCLE: &str = "\u{f058}";
+pub const CIRCLE_UP: &str = "\u{f0aa}"; // circle-arrow-up
 pub const DOWNLOAD: &str = "\u{f019}";
 /// arrow-up-right-from-square: opens outside Goggles (browser, file manager).
 pub const EXTERNAL_LINK: &str = "\u{f08e}";
@@ -21,6 +23,7 @@ pub const USER: &str = "\u{f2bd}";
 pub const WARNING: &str = "\u{f071}";
 pub const XMARK: &str = "\u{f00d}";
 pub const CHEVRON_DOWN: &str = "\u{f078}";
+pub const ARROW_RIGHT: &str = "\u{f061}";
 
 // Brands
 pub const LINUX: &str = "\u{f17c}";

@@ -322,6 +322,113 @@ pub fn remove_game_dir(root: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// One change `apply_update` made, kept so a failure can undo it. Paths are
+/// relative to the game folder.
+enum Step {
+    /// Moved in from staging; nothing was there before.
+    Added(PathBuf),
+    /// The old entry was moved to the backup folder first.
+    Replaced(PathBuf),
+}
+
+/// Lay an unpacked newer installer (`staging`) over an installed game.
+///
+/// Files the new installer has replace the old ones; everything else in the
+/// game folder stays, so saves and settings that games keep next to
+/// themselves survive. Each replaced entry is moved to `backup` first, and
+/// if any step fails, every change is undone. `backup` is removed on
+/// success.
+///
+/// Only real directories are descended into: a symlink in the game folder
+/// is replaced, never followed. Everything here is renames, so `staging`,
+/// `game` and `backup` must be on one filesystem.
+pub fn apply_update(staging: &Path, game: &Path, backup: &Path) -> Result<()> {
+    if !std::fs::symlink_metadata(game)?.is_dir() {
+        return Err(Error::UnsafePath(game.display().to_string()));
+    }
+    // Left over from an update that was interrupted: the game holds a mix
+    // of old and new files, and laying the new files over it again (which
+    // this does) repairs it.
+    if std::fs::symlink_metadata(backup).is_ok() {
+        std::fs::remove_dir_all(backup)?;
+    }
+    fsutil::create_private_dir(backup)?;
+    let mut journal = Vec::new();
+    match merge_dir(staging, game, backup, Path::new(""), &mut journal) {
+        Ok(()) => {
+            if let Err(e) = std::fs::remove_dir_all(backup) {
+                tracing::warn!("couldn't remove {}: {e}", backup.display());
+            }
+            Ok(())
+        }
+        Err(e) => {
+            undo(game, backup, &journal);
+            Err(e)
+        }
+    }
+}
+
+fn merge_dir(
+    staging: &Path,
+    game: &Path,
+    backup: &Path,
+    rel: &Path,
+    journal: &mut Vec<Step>,
+) -> Result<()> {
+    let mut entries = std::fs::read_dir(staging.join(rel))?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let rel = rel.join(entry.file_name());
+        let (src, dest) = (entry.path(), game.join(&rel));
+        let src_is_dir = entry.file_type()?.is_dir();
+        match std::fs::symlink_metadata(&dest) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::rename(&src, &dest)?;
+                journal.push(Step::Added(rel));
+            }
+            Err(e) => return Err(e.into()),
+            // `symlink_metadata` doesn't follow links, so this is a real dir.
+            Ok(m) if m.is_dir() && src_is_dir => merge_dir(staging, game, backup, &rel, journal)?,
+            Ok(_) => {
+                let saved = backup.join(&rel);
+                if let Some(parent) = saved.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::rename(&dest, &saved)?;
+                journal.push(Step::Replaced(rel));
+                std::fs::rename(&src, &dest)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Put the game folder back the way it was before `apply_update` started.
+fn undo(game: &Path, backup: &Path, journal: &[Step]) {
+    for step in journal.iter().rev() {
+        let result = match step {
+            Step::Added(rel) => remove_entry(&game.join(rel)),
+            Step::Replaced(rel) => remove_entry(&game.join(rel))
+                .and_then(|()| std::fs::rename(backup.join(rel), game.join(rel))),
+        };
+        if let Err(e) = result {
+            let rel = match step {
+                Step::Added(r) | Step::Replaced(r) => r,
+            };
+            tracing::error!("couldn't undo the update of {}: {e}", rel.display());
+        }
+    }
+}
+
 /// Total size of a directory tree in bytes (does not follow symlinks).
 pub fn dir_size(dir: &Path) -> u64 {
     let mut total = 0;
@@ -493,5 +600,100 @@ mod tests {
         remove_game_dir(&root, &root.join("game")).unwrap();
         assert!(!root.join("game").exists());
         assert!(other.exists());
+    }
+
+    fn put(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    fn text(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_lays_new_files_over_the_game_and_keeps_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (game, new, backup) = (
+            tmp.path().join("game"),
+            tmp.path().join("new"),
+            tmp.path().join("backup"),
+        );
+        let outside = tmp.path().join("outside");
+        put(&game.join("game.exe"), "old");
+        put(&game.join("save/slot1"), "my save");
+        put(&game.join("data/a.pak"), "old a");
+        put(&outside.join("keep"), "outside");
+        std::os::unix::fs::symlink(&outside, game.join("linked")).unwrap();
+        put(&new.join("game.exe"), "new");
+        put(&new.join("data/a.pak"), "new a");
+        put(&new.join("data/b.pak"), "new b");
+        put(&new.join("linked/keep"), "replaced");
+
+        apply_update(&new, &game, &backup).unwrap();
+        assert_eq!(text(&game.join("game.exe")), "new");
+        assert_eq!(text(&game.join("data/a.pak")), "new a");
+        assert_eq!(text(&game.join("data/b.pak")), "new b");
+        assert_eq!(text(&game.join("save/slot1")), "my save");
+        // The symlink was replaced by the real folder, not written through.
+        assert!(
+            !std::fs::symlink_metadata(game.join("linked"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert_eq!(text(&outside.join("keep")), "outside");
+        assert!(!backup.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_update_is_undone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (game, new, backup) = (
+            tmp.path().join("game"),
+            tmp.path().join("new"),
+            tmp.path().join("backup"),
+        );
+        put(&game.join("a.exe"), "old");
+        put(&game.join("z/old"), "old z");
+        put(&new.join("a.exe"), "new");
+        put(&new.join("b.dat"), "new");
+        put(&new.join("z/new"), "new z");
+        // Entries are applied in name order: a.exe and b.dat succeed, then
+        // writing into the read-only z fails.
+        std::fs::set_permissions(game.join("z"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = apply_update(&new, &game, &backup);
+        std::fs::set_permissions(game.join("z"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        if nix_is_root() {
+            return; // root ignores the read-only bit; nothing to test
+        }
+        assert!(result.is_err());
+        assert_eq!(text(&game.join("a.exe")), "old");
+        assert!(!game.join("b.dat").exists());
+        assert!(!game.join("z/new").exists());
+        assert_eq!(text(&game.join("z/old")), "old z");
+    }
+
+    #[cfg(unix)]
+    fn nix_is_root() -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)
+    }
+
+    #[test]
+    fn update_refuses_a_symlinked_game_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let new = tmp.path().join("new");
+            put(&new.join("x"), "x");
+            assert!(apply_update(&new, &link, &tmp.path().join("b")).is_err());
+            assert!(!real.join("x").exists());
+        }
     }
 }

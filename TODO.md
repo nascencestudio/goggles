@@ -81,7 +81,7 @@ Housekeeping:
       (UMU-Proton) / GE-Proton latest / any installed build (PROTONPATH). Settings: list
       installed builds, download GE-Proton releases (SHA-512 + GitHub SHA-256, safe unpack,
       marker file; only Goggles' own builds can be removed). User to test in the Flatpak
-- [ ] Game updates/patches (compare installed version with the API's)
+- [x] Game updates: after each refresh, installed games are checked against GOG's installer versions; Update lays the new installer over the game folder (saves kept, undone on failure). Full installers only, no GOG patches. User to test.
 - [ ] DLC management
 - [ ] Extras/goodies downloads
 - [ ] Cloud saves

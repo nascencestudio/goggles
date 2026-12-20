@@ -4,7 +4,7 @@
 //! once per frame. Background work runs on the tokio runtime and reports back
 //! through [`Msg`] over a channel, waking the UI with `request_repaint`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -58,6 +58,8 @@ enum Msg {
     /// A GE-Proton download: folder, bytes done, bytes in all.
     ProtonProgress(String, u64, u64),
     ProtonInstalled(String, Result<(), String>),
+    /// How many installed games have an update, after a check.
+    UpdatesChecked(Result<usize, String>),
 }
 
 struct UiEvents {
@@ -96,6 +98,7 @@ enum Action {
     Select(u64),
     CloseDetails,
     Install(u64, Option<String>),
+    Update(u64),
     Cancel(u64),
     ArmUninstall(u64),
     Uninstall(u64),
@@ -215,6 +218,8 @@ pub struct GogglesApp {
     refreshing: bool,
     /// Bought since the last refresh: shown as a badge on Refresh.
     new_purchases: usize,
+    /// Games whose running job is an update, not an install.
+    updating: HashSet<u64>,
     /// Whether the window had focus last frame, to catch the user coming
     /// back (e.g. from the store).
     was_focused: bool,
@@ -274,6 +279,7 @@ impl GogglesApp {
             show_downloads: false,
             refreshing: false,
             new_purchases: 0,
+            updating: HashSet::new(),
             was_focused: true,
             last_purchase_check: None,
             proton_builds: proton::installed(),
@@ -376,10 +382,16 @@ impl GogglesApp {
                         Phase::Done => {
                             self.jobs.remove(&id);
                             let t = self.game(id).map(|g| g.title.clone()).unwrap_or_default();
-                            self.toast(format!("{t} installed"), false);
+                            let done = if self.updating.remove(&id) {
+                                "updated"
+                            } else {
+                                "installed"
+                            };
+                            self.toast(format!("{t} {done}"), false);
                         }
                         Phase::Failed => {
                             self.jobs.remove(&id);
+                            self.updating.remove(&id);
                             let t = self
                                 .game(id)
                                 .map(|g| g.title.clone())
@@ -389,6 +401,7 @@ impl GogglesApp {
                         }
                         Phase::Cancelled => {
                             self.jobs.remove(&id);
+                            self.updating.remove(&id);
                         }
                         _ => {
                             self.jobs.insert(id, job);
@@ -429,6 +442,9 @@ impl GogglesApp {
                         Ok(lib) => {
                             self.new_purchases = 0;
                             self.set_library(lib);
+                            self.spawn(|core| async move {
+                                Msg::UpdatesChecked(core.check_updates().await.map_err(s))
+                            });
                         }
                         Err(e) => self.toast(format!("Couldn't refresh library: {e}"), true),
                     }
@@ -453,6 +469,11 @@ impl GogglesApp {
                         Err(e) => self.toast(format!("{folder}: {e}"), true),
                     }
                 }
+                Msg::UpdatesChecked(r) => match r {
+                    // The library reloads by itself if anything changed.
+                    Ok(n) => tracing::info!("{n} installed games have updates"),
+                    Err(e) => tracing::warn!("couldn't check for updates: {e}"),
+                },
                 Msg::NewPurchases(n) => {
                     if !self.refreshing {
                         self.new_purchases = n;
@@ -596,6 +617,12 @@ impl GogglesApp {
                         self.toast(e.to_string(), true);
                     }
                 }
+                Action::Update(id) => match self.core.update(id) {
+                    Ok(()) => {
+                        self.updating.insert(id);
+                    }
+                    Err(e) => self.toast(e.to_string(), true),
+                },
                 Action::Cancel(id) => self.core.cancel(id),
                 Action::ArmUninstall(id) => {
                     self.uninstall_armed = Some((id, Instant::now() + Duration::from_secs(3)))
@@ -1038,6 +1065,13 @@ impl GogglesApp {
                                 self.jobs.get(&g.id),
                                 self.selected == Some(g.id),
                             );
+                            let resp = match g.installed.as_ref().and_then(|i| i.update.as_ref()) {
+                                Some(u) => resp.on_hover_text(format!(
+                                    "Update available: {}",
+                                    version_label(&u.version)
+                                )),
+                                None => resp,
+                            };
                             if resp.clicked() {
                                 self.actions.push(Action::Select(g.id));
                             }
@@ -1172,7 +1206,7 @@ impl GogglesApp {
                     let ver = inst
                         .version
                         .as_deref()
-                        .map(|v| format!(" · v{v}"))
+                        .map(|v| format!(" · {}", version_label(v)))
                         .unwrap_or_default();
                     ui.label(ic::styled(
                         ic::CHECK_CIRCLE,
@@ -1258,6 +1292,40 @@ impl GogglesApp {
                     self.actions.push(Action::ArmUninstall(id));
                 }
                 return;
+            }
+            if let Some(job) = self.jobs.get(&id) {
+                let to = inst
+                    .update
+                    .as_ref()
+                    .map(|u| format!(" to {}", version_label(&u.version)))
+                    .unwrap_or_default();
+                ui.label(RichText::new(format!("Updating{to}")).color(BUSY).strong());
+                progress_bar(ui, job, 8.0);
+                ui.horizontal(|ui| {
+                    job_numbers(ui, job);
+                });
+                // Past the download the game folder is being changed; the
+                // core finishes that part (or undoes it) by itself.
+                if matches!(
+                    job.phase,
+                    Phase::Queued | Phase::Preparing | Phase::Downloading
+                ) && ui.add(accent_button(ic::XMARK, "Cancel", DANGER)).clicked()
+                {
+                    self.actions.push(Action::Cancel(id));
+                }
+                return;
+            }
+            if let Some(u) = &inst.update {
+                update_banner(
+                    ui,
+                    inst.version.as_deref(),
+                    u,
+                    self.account.is_some(),
+                    || {
+                        self.actions.push(Action::Update(id));
+                    },
+                );
+                ui.add_space(6.0);
             }
             let core = &self.core;
             let tasks = self
@@ -2048,6 +2116,81 @@ async fn login_from_url(core: &Goggles, raw: &str) -> Result<Account, String> {
 }
 
 /// GOG's purple, from the primary buttons of gog.com's dark theme.
+/// A GOG version string for display: "v1.2", but some versions already
+/// start with a "v" ("v1.1.6.02"), and some are words or build tags.
+fn version_label(v: &str) -> String {
+    let v = v.trim();
+    if v.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("v{v}")
+    } else {
+        v.to_owned()
+    }
+}
+
+/// "Update available" box above Play: old → new version, size, button.
+fn update_banner(
+    ui: &mut egui::Ui,
+    current: Option<&str>,
+    update: &goggles_core::GameUpdate,
+    signed_in: bool,
+    on_update: impl FnOnce(),
+) {
+    egui::Frame::new()
+        .fill(ACCENT.gamma_multiply(0.12))
+        .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.5)))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(ic::styled(ic::CIRCLE_UP, "Update available", 14.0, ACCENT));
+            // The arrow is an icon-font glyph: the text font has no "→", and
+            // the icon font only applies to text set in its own family.
+            let text = |job: &mut LayoutJob, t: &str, gap: f32, family: egui::FontFamily| {
+                job.append(
+                    t,
+                    gap,
+                    egui::TextFormat {
+                        font_id: FontId::new(12.0, family),
+                        color: TEXT_DIM,
+                        valign: Align::Center,
+                        ..Default::default()
+                    },
+                );
+            };
+            let mut line = LayoutJob::default();
+            if let Some(v) = current {
+                text(
+                    &mut line,
+                    &version_label(v),
+                    0.0,
+                    egui::FontFamily::Proportional,
+                );
+                text(&mut line, ic::ARROW_RIGHT, 6.0, ic::family());
+            }
+            text(
+                &mut line,
+                &format!(
+                    "{} · {} download",
+                    version_label(&update.version),
+                    fmt_bytes(update.size)
+                ),
+                if current.is_some() { 6.0 } else { 0.0 },
+                egui::FontFamily::Proportional,
+            );
+            ui.label(line);
+            ui.add_space(4.0);
+            let button = ui.add_enabled(signed_in, accent_button(ic::DOWNLOAD, "Update", ACCENT));
+            let button = if signed_in {
+                button.on_hover_text("Saves and settings in the game folder are kept")
+            } else {
+                button.on_disabled_hover_text("Sign in to update")
+            };
+            if button.clicked() {
+                on_update();
+            }
+        });
+}
+
 const GOG_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x24, 0xab);
 const GOG_PURPLE_HOVER: Color32 = Color32::from_rgb(0xb3, 0x60, 0xc4);
 
@@ -2218,10 +2361,23 @@ fn game_card(
     // One section per glyph, spaced with layout gaps: the icon font has no
     // space character, so a literal " " would render as a missing-glyph box.
     let mut plat_job = LayoutJob::default();
+    let has_update = job.is_none() && g.installed.as_ref().is_some_and(|i| i.update.is_some());
+    if has_update {
+        plat_job.append(
+            ic::CIRCLE_UP,
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::new(16.0, ic::family()),
+                color: ACCENT,
+                valign: Align::Center,
+                ..Default::default()
+            },
+        );
+    }
     for (i, (glyph, _)) in platforms(g).into_iter().enumerate() {
         plat_job.append(
             glyph,
-            if i == 0 { 0.0 } else { 10.0 },
+            if i == 0 && !has_update { 0.0 } else { 10.0 },
             egui::TextFormat {
                 font_id: FontId::new(16.0, ic::family()),
                 color: TEXT_DIM,
@@ -2547,6 +2703,14 @@ fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_labels() {
+        assert_eq!(version_label("1.0.3.7"), "v1.0.3.7");
+        assert_eq!(version_label("v1.1.6.02"), "v1.1.6.02");
+        assert_eq!(version_label(" gog-2 "), "gog-2");
+        assert_eq!(version_label("(gog-1)"), "(gog-1)");
+    }
 
     #[test]
     fn byte_formatting() {
