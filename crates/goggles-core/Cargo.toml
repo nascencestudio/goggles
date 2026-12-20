@@ -24,7 +24,7 @@ tokio-util = "0.7.20"
 tracing = "0.1.44"
 url = "2.5.9"
 # Same version keyring already pulls in; used for the documents portal.
-zbus = "5.19.0"
+zbus = "6.6.0"
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints]
