@@ -119,6 +119,8 @@ enum Action {
     Install(u64, Option<String>),
     Update(u64),
     Cancel(u64),
+    /// Game, DLC to install into it.
+    InstallDlc(u64, Vec<u64>),
     /// Game, extra.
     DownloadExtra(u64, u64),
     CancelExtra(u64, u64),
@@ -284,10 +286,15 @@ pub struct GogglesApp {
     new_purchases: usize,
     /// Games whose running job is an update, not an install.
     updating: HashSet<u64>,
+    /// Games whose running job is adding DLC.
+    adding_dlc: HashSet<u64>,
     /// Whether the window had focus last frame, to catch the user coming
     /// back (e.g. from the store).
     was_focused: bool,
     last_purchase_check: Option<Instant>,
+    /// After a store page was opened from Goggles: until then, purchases
+    /// are checked for more eagerly (see `check_purchases_on_focus`).
+    store_watch_until: Option<Instant>,
     /// Proton builds umu can use (refreshed when they may have changed).
     proton_builds: Vec<ProtonBuild>,
     /// What each game ran with last time, read from its log on first view.
@@ -360,8 +367,10 @@ impl GogglesApp {
             refreshing: false,
             new_purchases: 0,
             updating: HashSet::new(),
+            adding_dlc: HashSet::new(),
             was_focused: true,
             last_purchase_check: None,
+            store_watch_until: None,
             proton_builds: proton::installed(),
             proton_used: HashMap::new(),
             ge_releases: GeList::NotLoaded,
@@ -445,23 +454,40 @@ impl GogglesApp {
         self.spawn(|core| async move { Msg::Wishlist(core.wishlist(country).await.map_err(s)) });
     }
 
-    /// When the window gets focus back (say, from buying something in the
-    /// browser), ask GOG whether anything new is owned: one small request,
-    /// at most once a minute, only when signed in.
+    /// A store page was opened: look out for a purchase for a while.
+    fn watch_store(&mut self) {
+        self.store_watch_until = Some(Instant::now() + STORE_WATCH);
+    }
+
+    /// Notice purchases (say, from buying something in the browser) with
+    /// one small request for what's owned. Normally when the window gets
+    /// focus back, at most once a minute. For a while after a store page was
+    /// opened from Goggles, also every 30 s (focus isn't reported
+    /// everywhere, and GOG can take a moment to list a purchase), and on
+    /// focus at most every 3 s. Only when signed in.
     fn check_purchases_on_focus(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let regained = focused && !self.was_focused;
         self.was_focused = focused;
-        let due = self
-            .last_purchase_check
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
-        if !regained || !due || self.account.is_none() || self.refreshing {
+        let watching = self.store_watch_until.is_some_and(|t| Instant::now() < t);
+        let since = self.last_purchase_check.map(|t| t.elapsed());
+        let past = |d: u64| since.is_none_or(|s| s >= Duration::from_secs(d));
+        let due = if watching {
+            ctx.request_repaint_after(Duration::from_secs(30));
+            (regained && past(3)) || past(30)
+        } else {
+            regained && past(60)
+        };
+        if !due || self.account.is_none() || self.refreshing {
             return;
         }
         self.last_purchase_check = Some(Instant::now());
         self.spawn(|core| async move {
             match core.new_purchases().await {
-                Ok(n) => Msg::NewPurchases(n),
+                Ok(n) => {
+                    tracing::info!("purchase check: {n} new since the last refresh");
+                    Msg::NewPurchases(n)
+                }
                 Err(e) => {
                     tracing::warn!("couldn't check for new purchases: {e}");
                     Msg::NewPurchases(0)
@@ -481,16 +507,25 @@ impl GogglesApp {
                         Phase::Done => {
                             self.jobs.remove(&id);
                             let t = self.game(id).map(|g| g.title.clone()).unwrap_or_default();
+                            let dlc = self.adding_dlc.remove(&id);
                             let done = if self.updating.remove(&id) {
                                 "updated"
+                            } else if dlc {
+                                "DLC installed"
                             } else {
                                 "installed"
                             };
-                            self.toast(format!("{t} {done}"), false);
+                            self.toast(format!("{t}: {done}"), false);
+                            // The DLC list (what's installed) changed.
+                            self.details.remove(&id);
+                            if self.selected == Some(id) {
+                                self.actions.push(Action::Select(id));
+                            }
                         }
                         Phase::Failed => {
                             self.jobs.remove(&id);
                             self.updating.remove(&id);
+                            self.adding_dlc.remove(&id);
                             let t = self
                                 .game(id)
                                 .map(|g| g.title.clone())
@@ -501,6 +536,7 @@ impl GogglesApp {
                         Phase::Cancelled => {
                             self.jobs.remove(&id);
                             self.updating.remove(&id);
+                            self.adding_dlc.remove(&id);
                         }
                         _ => {
                             self.jobs.insert(id, job);
@@ -686,6 +722,14 @@ impl GogglesApp {
                 },
                 Msg::NewPurchases(n) => {
                     if !self.refreshing {
+                        // Something new (a DLC, say): the open game's page
+                        // asks GOG again, so it shows as owned.
+                        if n > self.new_purchases
+                            && let Some(id) = self.selected
+                        {
+                            self.details.remove(&id);
+                            self.actions.push(Action::Select(id));
+                        }
                         self.new_purchases = n;
                     }
                 }
@@ -834,6 +878,12 @@ impl GogglesApp {
                     Err(e) => self.toast(e.to_string(), true),
                 },
                 Action::Cancel(id) => self.core.cancel(id),
+                Action::InstallDlc(id, dlcs) => match self.core.install_dlc(id, dlcs) {
+                    Ok(()) => {
+                        self.adding_dlc.insert(id);
+                    }
+                    Err(e) => self.toast(e.to_string(), true),
+                },
                 Action::DownloadExtra(game, extra) => match self.core.download_extra(game, extra) {
                     Ok(()) => {
                         self.extra_jobs.insert((game, extra), (0, 0));
@@ -1019,7 +1069,10 @@ impl GogglesApp {
                     self.store_query.clear();
                     self.store_hits = Fetch::NotLoaded;
                 }
-                Action::OpenStorePage(url) => open_external(url.as_ref(), &mut self.toasts),
+                Action::OpenStorePage(url) => {
+                    self.watch_store();
+                    open_external(url.as_ref(), &mut self.toasts);
+                }
                 Action::Login => self.start_login(),
                 Action::LoginBrowser => self.login_in_browser(),
                 Action::LoginPaste => {
@@ -1305,6 +1358,7 @@ impl GogglesApp {
                             .on_hover_text("Open the GOG store in your browser")
                             .clicked()
                         {
+                            self.watch_store();
                             open_external(STORE_URL.as_ref(), &mut self.toasts);
                         }
                     });
@@ -1380,8 +1434,15 @@ impl GogglesApp {
                                 self.jobs.get(&g.id),
                                 self.selected == Some(g.id),
                             );
-                            let resp = match g.installed.as_ref().and_then(|i| i.update.as_ref()) {
-                                Some(u) => resp.on_hover_text(format!(
+                            let resp = match g
+                                .installed
+                                .as_ref()
+                                .and_then(|i| i.update.as_ref().map(|u| (i.version.as_deref(), u)))
+                            {
+                                Some((now, u)) if now.map(str::trim) == Some(u.version.trim()) => {
+                                    resp.on_hover_text("DLC update available")
+                                }
+                                Some((_, u)) => resp.on_hover_text(format!(
                                     "Update available: {}",
                                     version_label(&u.version)
                                 )),
@@ -1969,6 +2030,7 @@ impl GogglesApp {
                 ui.add_space(6.0);
 
                 self.detail_actions(ui, &g);
+                self.dlc_section(ui, id, g.installed.is_some());
                 self.extras_section(ui, id);
 
                 if let Some(DetailState::Ready(d)) = self.details.get(&id)
@@ -1983,6 +2045,121 @@ impl GogglesApp {
                         });
                 }
             });
+    }
+
+    /// The game's DLC: what's owned and installed, and Install for owned
+    /// DLC that fits the installed game.
+    fn dlc_section(&mut self, ui: &mut egui::Ui, id: u64, installed: bool) {
+        let Some(DetailState::Ready(d)) = self.details.get(&id) else {
+            return;
+        };
+        if d.dlcs.is_empty() {
+            return;
+        }
+        let busy = self.jobs.contains_key(&id);
+        let os = self
+            .game(id)
+            .and_then(|g| g.installed.as_ref())
+            .map(|i| match i.os.as_str() {
+                "windows" => "Windows",
+                "linux" => "Linux",
+                o => o,
+            })
+            .unwrap_or("");
+        let can_add: Vec<u64> = d
+            .dlcs
+            .iter()
+            .filter(|x| x.owned && x.installed.is_none() && x.size.is_some())
+            .map(|x| x.id)
+            .collect();
+        let owned = d.dlcs.iter().filter(|x| x.owned).count();
+        ui.add_space(6.0);
+        let title = format!("DLC ({owned} of {} owned)", d.dlcs.len());
+        let mut actions = Vec::new();
+        egui::CollapsingHeader::new(section_title(&title))
+            .id_salt(("dlc", id))
+            .default_open(!can_add.is_empty())
+            .show(ui, |ui| {
+                for x in &d.dlcs {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let faint = |ui: &mut egui::Ui, t: &str| {
+                                ui.label(RichText::new(t).color(TEXT_FAINT).size(12.0));
+                            };
+                            match (&x.installed, x.owned, x.size) {
+                                (Some(v), _, _) => {
+                                    let r = ui.label(ic::styled(
+                                        ic::CHECK_CIRCLE,
+                                        "Installed",
+                                        12.0,
+                                        INSTALLED,
+                                    ));
+                                    if !v.is_empty() {
+                                        r.on_hover_text(version_label(v));
+                                    }
+                                }
+                                (None, false, _) => {
+                                    if let Some(url) = &x.url
+                                        && ui
+                                            .add(row_button(ic::trailing(
+                                                "Store page",
+                                                ic::EXTERNAL_LINK,
+                                                TEXT,
+                                            )))
+                                            .on_hover_text("Open its page on gog.com to buy it")
+                                            .clicked()
+                                    {
+                                        actions.push(Action::OpenStorePage(url.clone()));
+                                    }
+                                    faint(ui, "Not owned");
+                                }
+                                (None, true, _) if !installed => {
+                                    faint(ui, "Owned · install the game first")
+                                }
+                                (None, true, None) => {
+                                    faint(ui, &format!("Owned · no {os} installer"))
+                                }
+                                (None, true, Some(size)) => {
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            row_button(ic::label(ic::DOWNLOAD, "Install")),
+                                        )
+                                        .on_hover_text("Added to the game folder; saves are kept")
+                                        .on_disabled_hover_text("Wait for the current download")
+                                        .clicked()
+                                    {
+                                        actions.push(Action::InstallDlc(id, vec![x.id]));
+                                    }
+                                    ui.label(
+                                        RichText::new(fmt_bytes(size)).color(TEXT_FAINT).size(11.0),
+                                    );
+                                }
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&x.title).color(TEXT))
+                                        .truncate(),
+                                );
+                            });
+                        });
+                    });
+                }
+                if can_add.len() > 1
+                    && ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(ic::label(
+                                ic::DOWNLOAD,
+                                &format!("Install all {}", can_add.len()),
+                            )),
+                        )
+                        .clicked()
+                {
+                    actions.push(Action::InstallDlc(id, can_add.clone()));
+                }
+            });
+        self.actions.extend(actions);
     }
 
     /// The game's extras (manuals, soundtracks, …): download each one, see
@@ -2264,12 +2441,20 @@ impl GogglesApp {
                 return;
             }
             if let Some(job) = self.jobs.get(&id) {
-                let to = inst
-                    .update
-                    .as_ref()
-                    .map(|u| format!(" to {}", version_label(&u.version)))
-                    .unwrap_or_default();
-                ui.label(RichText::new(format!("Updating{to}")).color(BUSY).strong());
+                let doing = if self.adding_dlc.contains(&id) {
+                    "Adding DLC".to_string()
+                } else {
+                    let to = inst
+                        .update
+                        .as_ref()
+                        .filter(|u| {
+                            inst.version.as_deref().map(str::trim) != Some(u.version.trim())
+                        })
+                        .map(|u| format!(" to {}", version_label(&u.version)))
+                        .unwrap_or_default();
+                    format!("Updating{to}")
+                };
+                ui.label(RichText::new(doing).color(BUSY).strong());
                 progress_bar(ui, job, 8.0);
                 ui.horizontal(|ui| {
                     job_numbers(ui, job);
@@ -3223,17 +3408,29 @@ fn update_banner(
                 );
                 text(&mut line, ic::ARROW_RIGHT, 6.0, ic::family());
             }
-            text(
-                &mut line,
-                &format!(
-                    "{} · {} download",
-                    version_label(&update.version),
-                    fmt_bytes(update.size)
-                ),
-                if current.is_some() { 6.0 } else { 0.0 },
-                egui::FontFamily::Proportional,
-            );
-            ui.label(line);
+            let game_changes = current.is_none_or(|v| v.trim() != update.version.trim());
+            if game_changes {
+                text(
+                    &mut line,
+                    &format!(
+                        "{} · {} download",
+                        version_label(&update.version),
+                        fmt_bytes(update.size)
+                    ),
+                    if current.is_some() { 6.0 } else { 0.0 },
+                    egui::FontFamily::Proportional,
+                );
+                ui.label(line);
+            }
+            if !update.dlcs.is_empty() {
+                let what = format!("DLC: {}", update.dlcs.join(", "));
+                let t = if game_changes {
+                    what
+                } else {
+                    format!("{what} · {} download", fmt_bytes(update.size))
+                };
+                ui.label(RichText::new(t).color(TEXT_DIM).size(12.0));
+            }
             ui.add_space(4.0);
             let button = ui.add_enabled(signed_in, accent_button(ic::DOWNLOAD, "Update", ACCENT));
             let button = if signed_in {
@@ -3287,6 +3484,8 @@ fn count_badge(ui: &egui::Ui, rect: egui::Rect, n: usize) {
 
 /// GOG's store front. New purchases show up on the next library refresh.
 const STORE_URL: &str = "https://www.gog.com/";
+/// How long purchases are looked out for after a store page was opened.
+const STORE_WATCH: Duration = Duration::from_secs(15 * 60);
 
 /// Open a path or URL with the desktop's handler. No shell is involved.
 fn open_external(target: &std::ffi::OsStr, toasts: &mut Vec<Toast>) {

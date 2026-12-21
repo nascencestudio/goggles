@@ -168,6 +168,23 @@ pub struct InstalledGame {
     /// Windows games through umu: which Proton to use.
     #[serde(default)]
     pub proton: proton::ProtonChoice,
+    /// DLC laid over the game folder.
+    #[serde(default)]
+    pub dlcs: Vec<InstalledDlc>,
+    /// The exit code the game ends with after a normal session. Some games
+    /// always crash on the way out (Victor Vran's Linux build: 139), so a
+    /// quick exit with this code is the player quitting, not a failed start.
+    #[serde(default)]
+    pub usual_exit: Option<i32>,
+}
+
+/// A DLC installed into a game's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledDlc {
+    pub id: u64,
+    pub title: String,
+    pub version: Option<String>,
+    pub installer_id: String,
 }
 
 /// Per-game compatibility switches for Windows games. Plain booleans: the
@@ -258,9 +275,13 @@ pub struct InstalledView {
 /// A newer version of an installed game.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GameUpdate {
+    /// The game's version after the update: the one it has now when only
+    /// DLC changed.
     pub version: String,
     /// Download size in bytes.
     pub size: u64,
+    /// Installed DLC that GOG has a newer version of, laid over again too.
+    pub dlcs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -279,6 +300,25 @@ pub struct GameDetails {
     pub recommended: Option<String>,
     /// Extras GOG offers for the game (empty when signed out).
     pub extras: Vec<ExtraView>,
+    /// The game's DLC (empty when signed out).
+    pub dlcs: Vec<DlcView>,
+}
+
+/// One DLC of a game, as its page shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct DlcView {
+    pub id: u64,
+    pub title: String,
+    pub owned: bool,
+    /// The installed version ("" when GOG gave none), if installed.
+    pub installed: Option<String>,
+    /// Download size of the installer that fits the installed game: `None`
+    /// when the game isn't installed or the DLC has none for it (e.g. a
+    /// Windows-only DLC of a Linux install, or a "deluxe upgrade" with no
+    /// installer at all).
+    pub size: Option<u64>,
+    /// Its store page on gog.com (checked to be one), to buy it.
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -633,6 +673,7 @@ impl Goggles {
                     installers: Vec::new(),
                     recommended: None,
                     extras: Vec::new(),
+                    dlcs: Vec::new(),
                 });
                 saved.ok_or(e)
             }
@@ -654,8 +695,9 @@ impl Goggles {
     }
 
     async fn live_details(&self, id: u64) -> Result<GameDetails> {
-        let p = self.api.product(id).await?;
-        if self.note_update(id, &p.downloads.installers) {
+        let (p, owned) = futures_util::future::join(self.api.product(id), self.owned_now()).await;
+        let p = p?;
+        if self.note_update(id, &p) {
             self.events.library_changed();
         }
         let caps = self.capabilities();
@@ -724,6 +766,25 @@ impl Goggles {
                 })
                 .collect()
         };
+        let dlcs = {
+            let installed = lock(&self.installed);
+            let g = installed.games.get(&id);
+            p.expanded_dlcs
+                .iter()
+                .map(|d| DlcView {
+                    id: d.id,
+                    title: d.title.clone(),
+                    owned: owned.contains(&d.id),
+                    installed: g
+                        .and_then(|g| g.dlcs.iter().find(|x| x.id == d.id))
+                        .map(|x| x.version.clone().unwrap_or_default()),
+                    size: g
+                        .and_then(|g| dlc_installer(g, &p.downloads.installers, d, &lang))
+                        .map(installer_size),
+                    url: store::store_url(&d.links.product_card),
+                })
+                .collect()
+        };
         Ok(GameDetails {
             id: p.id,
             title: p.title,
@@ -731,7 +792,20 @@ impl Goggles {
             installers,
             recommended,
             extras,
+            dlcs,
         })
+    }
+
+    /// What the account owns, asked fresh (a DLC may have just been
+    /// bought); the last refresh's list if GOG can't be reached.
+    async fn owned_now(&self) -> HashSet<u64> {
+        match self.api.owned_ids().await {
+            Ok(ids) => ids.into_iter().collect(),
+            Err(e) => {
+                tracing::warn!("couldn't list owned IDs: {e}");
+                lock(&self.owned_at_refresh).clone().unwrap_or_default()
+            }
+        }
     }
 
     pub fn capabilities(&self) -> Capabilities {
@@ -930,6 +1004,8 @@ impl Goggles {
                 .unwrap_or_default(),
             description: String::new(),
             proton: proton::ProtonChoice::default(),
+            dlcs: Vec::new(),
+            usual_exit: None,
         };
         {
             let mut db = lock(&self.installed);
@@ -948,31 +1024,164 @@ impl Goggles {
             p = self.game_slots.acquire() => p?,
         };
         self.emit(id, Phase::Preparing, 0, 0, 0, None);
-        let record = lock(&self.installed)
-            .games
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| Error::NotFound("installed game".into()))?;
+        let record = self.installed_record(id)?;
         let product = self.api.product(id).await?;
-        // Same installer as before (same OS and language), newer version.
-        let installer = product
-            .downloads
-            .installers
-            .iter()
-            .find(|i| i.id == record.installer_id && i.os == record.os)
-            .ok_or_else(|| {
-                Error::Install(
-                    "GOG no longer offers the installer this game came from; reinstall it to get the new version"
-                        .into(),
-                )
-            })?
-            .clone();
-        if !installer_usable(&installer, &self.capabilities()) {
-            return Err(Error::Install(
-                "updating Windows games needs innoextract".into(),
-            ));
+        let base = update_from(&record, &product.downloads.installers);
+        if base.is_some() {
+            // Same installer as before (same OS and language), newer version.
+            let installer = product
+                .downloads
+                .installers
+                .iter()
+                .find(|i| i.id == record.installer_id && i.os == record.os)
+                .ok_or_else(|| {
+                    Error::Install(
+                        "GOG no longer offers the installer this game came from; reinstall it to get the new version"
+                            .into(),
+                    )
+                })?
+                .clone();
+            if !installer_usable(&installer, &self.capabilities()) {
+                return Err(Error::Install(
+                    "updating Windows games needs innoextract".into(),
+                ));
+            }
+            self.lay_over(&record, &installer, "update", cancel).await?;
+            self.sync_installed(|g| {
+                (g.id == id).then(|| g.version.clone_from(&installer.version))
+            })?;
         }
-        let root = self.record_root(&record);
+        // Installed DLC with a newer version go over the game again, so they
+        // stay in step with it.
+        for d in record.dlcs.clone() {
+            let Some(dlc) = product.expanded_dlcs.iter().find(|x| x.id == d.id) else {
+                continue;
+            };
+            let Some(installer) = dlc
+                .downloads
+                .installers
+                .iter()
+                .find(|i| i.id == d.installer_id && i.os == record.os)
+            else {
+                continue;
+            };
+            if installer.version.as_deref().map(str::trim) == d.version.as_deref().map(str::trim) {
+                continue;
+            }
+            self.install_one_dlc(&record, dlc, installer, cancel)
+                .await?;
+        }
+        self.refresh_size(id).await?;
+        lock(&self.updates).remove(&id);
+        Ok(())
+    }
+
+    /// Install owned DLC into an installed game. Progress arrives like an
+    /// install's, one DLC after another.
+    pub fn install_dlc(self: &Arc<Self>, id: u64, dlcs: Vec<u64>) -> Result<()> {
+        if !lock(&self.installed).games.contains_key(&id) {
+            return Err(Error::NotFound("installed game".into()));
+        }
+        if lock(&self.running).contains_key(&id) {
+            return Err(Error::Busy("quit the game before adding DLC".into()));
+        }
+        if dlcs.is_empty() {
+            return Ok(());
+        }
+        self.start_job(id, "DLC install", move |this, cancel| async move {
+            this.run_dlc_install(id, &dlcs, &cancel).await
+        })
+    }
+
+    async fn run_dlc_install(
+        &self,
+        id: u64,
+        dlcs: &[u64],
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let _slot = tokio::select! {
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            p = self.game_slots.acquire() => p?,
+        };
+        self.emit(id, Phase::Preparing, 0, 0, 0, None);
+        let record = self.installed_record(id)?;
+        let (product, owned) =
+            futures_util::future::join(self.api.product(id), self.api.owned_ids()).await;
+        let (product, owned) = (product?, owned?);
+        let lang = self.settings().language;
+        let caps = self.capabilities();
+        // Everything is checked before anything is downloaded.
+        let mut todo = Vec::new();
+        for &dlc_id in dlcs {
+            let dlc = product
+                .expanded_dlcs
+                .iter()
+                .find(|d| d.id == dlc_id)
+                .ok_or_else(|| Error::NotFound("DLC".into()))?;
+            if !owned.contains(&dlc_id) {
+                return Err(Error::Install(format!(
+                    "{} isn't in your library",
+                    dlc.title
+                )));
+            }
+            let installer = dlc_installer(&record, &product.downloads.installers, dlc, &lang)
+                .ok_or_else(|| {
+                    Error::Install(format!(
+                        "{} has no {} installer, so it can't be added to this install",
+                        dlc.title,
+                        os_name(&record.os)
+                    ))
+                })?;
+            if !installer_usable(installer, &caps) {
+                return Err(Error::Install(
+                    "adding DLC to Windows games needs innoextract".into(),
+                ));
+            }
+            todo.push((dlc, installer));
+        }
+        for (dlc, installer) in todo {
+            self.install_one_dlc(&record, dlc, installer, cancel)
+                .await?;
+        }
+        self.refresh_size(id).await
+    }
+
+    /// Lay one DLC's installer over the game and record it.
+    async fn install_one_dlc(
+        &self,
+        record: &InstalledGame,
+        dlc: &api::DlcProduct,
+        installer: &Installer,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        self.lay_over(record, installer, &format!("dlc-{}", dlc.id), cancel)
+            .await?;
+        let entry = InstalledDlc {
+            id: dlc.id,
+            title: dlc.title.clone(),
+            version: installer.version.clone(),
+            installer_id: installer.id.clone(),
+        };
+        self.sync_installed(|g| {
+            (g.id == record.id).then(|| {
+                g.dlcs.retain(|d| d.id != entry.id);
+                g.dlcs.push(entry.clone());
+            })
+        })
+    }
+
+    /// Download and unpack `installer`, then merge it over the installed
+    /// game's folder (see [`install::apply_update`]). `key` names its
+    /// staging and backup folders. The game must not be running.
+    async fn lay_over(
+        &self,
+        record: &InstalledGame,
+        installer: &Installer,
+        key: &str,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let id = record.id;
+        let root = self.record_root(record);
         if !fsutil::is_strictly_inside(&root, &record.path) {
             return Err(Error::Install(format!(
                 "the game folder {} isn't there. If it's on another drive, check that the drive is mounted",
@@ -981,10 +1190,10 @@ impl Goggles {
         }
         let downloads = root.join(".goggles-downloads");
         fsutil::create_private_dir(&downloads)?;
-        let staging = downloads.join(format!("{id}-update"));
+        let staging = downloads.join(format!("{id}-{key}"));
         let settings = self.settings();
         let dl_dir = self
-            .fetch_and_unpack(id, &installer, &root, &staging, &settings, cancel)
+            .fetch_and_unpack(id, installer, &root, &staging, &settings, cancel)
             .await?;
 
         // From here on the game folder changes, so the game must stay shut
@@ -992,9 +1201,9 @@ impl Goggles {
         // applies: the merge is quick and undoes itself if it fails.
         if lock(&self.running).contains_key(&id) {
             let _ = tokio::fs::remove_dir_all(&staging).await;
-            return Err(Error::Busy("quit the game before updating it".into()));
+            return Err(Error::Busy("quit the game first".into()));
         }
-        let backup = downloads.join(format!("{id}-backup"));
+        let backup = downloads.join(format!("{id}-{key}-backup"));
         let merged = {
             let (s, g, b) = (staging.clone(), record.path.clone(), backup);
             tokio::task::spawn_blocking(move || install::apply_update(&s, &g, &b)).await?
@@ -1003,21 +1212,26 @@ impl Goggles {
         // merge failed).
         let _ = tokio::fs::remove_dir_all(&staging).await;
         merged?;
-        let size = {
-            let d = record.path.clone();
-            tokio::task::spawn_blocking(move || install::dir_size(&d)).await?
-        };
-        self.sync_installed(|g| {
-            (g.id == id).then(|| {
-                g.version.clone_from(&installer.version);
-                g.size = size;
-            })
-        })?;
-        lock(&self.updates).remove(&id);
         if !settings.keep_installers {
             let _ = tokio::fs::remove_dir_all(&dl_dir).await;
         }
         Ok(())
+    }
+
+    fn installed_record(&self, id: u64) -> Result<InstalledGame> {
+        lock(&self.installed)
+            .games
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound("installed game".into()))
+    }
+
+    async fn refresh_size(&self, id: u64) -> Result<()> {
+        let Some(path) = lock(&self.installed).games.get(&id).map(|g| g.path.clone()) else {
+            return Ok(());
+        };
+        let size = tokio::task::spawn_blocking(move || install::dir_size(&path)).await?;
+        self.sync_installed(|g| (g.id == id).then(|| g.size = size))
     }
 
     /// Ask GOG whether installed games have newer versions. One request per
@@ -1036,7 +1250,7 @@ impl Goggles {
         let mut changed = false;
         for (id, product) in products {
             match product {
-                Ok(p) => changed |= self.note_update(id, &p.downloads.installers),
+                Ok(p) => changed |= self.note_update(id, &p),
                 Err(e) => tracing::warn!("couldn't check {id} for updates: {e}"),
             }
         }
@@ -1048,11 +1262,11 @@ impl Goggles {
 
     /// Record whether `installers` (fresh from GOG) has a newer version of
     /// installed game `id`. True if that changed what we knew.
-    fn note_update(&self, id: u64, installers: &[Installer]) -> bool {
+    fn note_update(&self, id: u64, product: &api::ProductDetails) -> bool {
         let found = lock(&self.installed)
             .games
             .get(&id)
-            .and_then(|g| update_from(g, installers));
+            .and_then(|g| game_update(g, product));
         let mut updates = lock(&self.updates);
         let before = updates.get(&id).cloned();
         match found.clone() {
@@ -1568,12 +1782,31 @@ impl Goggles {
             }
             // Killed by the user never counts.
             let Ended::Exited(status) = ended else { return };
+            let code = status.and_then(exit_number);
+            let usual = lock(&this.installed)
+                .games
+                .get(&id)
+                .and_then(|g| g.usual_exit);
+            let is_usual = code.is_some() && code == usual;
             if let Some(s) = status {
-                tracing::info!("game {id} exited: {s}");
+                if is_usual && code != Some(0) {
+                    tracing::info!("game {id} exited: {s} (its usual exit code)");
+                } else {
+                    tracing::info!("game {id} exited: {s}");
+                }
+            }
+            let ran = started.is_some_and(|t| t.elapsed() >= QUICK_EXIT);
+            if ran
+                && let Some(c) = code
+                && !is_usual
+                && let Err(e) =
+                    this.sync_installed(|g| (g.id == id).then(|| g.usual_exit = Some(c)))
+            {
+                tracing::warn!("couldn't save the exit code of {id}: {e}");
             }
             let quick = started.is_some_and(|t| t.elapsed() < QUICK_EXIT)
                 || (umu && started.is_none() && status.is_some());
-            if quick {
+            if quick && !is_usual {
                 let log = log.clone();
                 if let Ok(reason) =
                     tokio::task::spawn_blocking(move || launch::quick_exit_reason(&log, status))
@@ -1943,13 +2176,94 @@ fn update_from(g: &InstalledGame, installers: &[Installer]) -> Option<GameUpdate
     let old = g.version.as_deref()?.trim();
     (!new.is_empty() && new != old).then(|| GameUpdate {
         version: new.to_owned(),
-        size: now
-            .files
-            .iter()
-            .map(|f| f.size)
-            .sum::<u64>()
-            .max(now.total_size),
+        size: installer_size(now),
+        dlcs: Vec::new(),
     })
+}
+
+/// The game's update (see [`update_from`]) together with its installed DLC
+/// that have a newer version, each matched to its own installer by ID.
+fn game_update(g: &InstalledGame, p: &api::ProductDetails) -> Option<GameUpdate> {
+    let stale: Vec<(&str, u64)> = g
+        .dlcs
+        .iter()
+        .filter_map(|d| {
+            let dlc = p.expanded_dlcs.iter().find(|x| x.id == d.id)?;
+            let now = dlc
+                .downloads
+                .installers
+                .iter()
+                .find(|i| i.id == d.installer_id && i.os == g.os)?;
+            let new = now.version.as_deref()?.trim();
+            let old = d.version.as_deref()?.trim();
+            (!new.is_empty() && new != old).then_some((d.title.as_str(), installer_size(now)))
+        })
+        .collect();
+    let mut u = match update_from(g, &p.downloads.installers) {
+        Some(u) => u,
+        None if stale.is_empty() => return None,
+        None => GameUpdate {
+            version: g.version.clone().unwrap_or_default(),
+            size: 0,
+            dlcs: Vec::new(),
+        },
+    };
+    for (title, size) in stale {
+        u.size += size;
+        u.dlcs.push(title.to_owned());
+    }
+    Some(u)
+}
+
+/// The installer of `dlc` that fits installed game `g`: same OS, and the
+/// language the game was installed in (else the preferred one, else
+/// English, else any).
+fn dlc_installer<'a>(
+    g: &InstalledGame,
+    game_installers: &[Installer],
+    dlc: &'a api::DlcProduct,
+    lang: &str,
+) -> Option<&'a Installer> {
+    let all = &dlc.downloads.installers;
+    let game_lang = game_installers
+        .iter()
+        .find(|i| i.id == g.installer_id)
+        .map(|i| i.language.as_str());
+    let same_os = |want: Option<&str>| {
+        all.iter()
+            .find(|i| i.os == g.os && want.is_none_or(|l| i.language == l))
+    };
+    all.iter()
+        .find(|i| i.id == g.installer_id && i.os == g.os)
+        .or_else(|| game_lang.and_then(|l| same_os(Some(l))))
+        .or_else(|| same_os(Some(lang)))
+        .or_else(|| same_os(Some("en")))
+        .or_else(|| same_os(None))
+}
+
+/// An exit status as one number: the exit code, or 128 + the signal that
+/// ended it (as a shell reports it).
+fn exit_number(s: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    s.code().or_else(|| s.signal().map(|n| 128 + n))
+}
+
+fn os_name(os: &str) -> &str {
+    match os {
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "mac" => "macOS",
+        o => o,
+    }
+}
+
+/// An installer's download size (GOG's per-file sizes, else its total).
+fn installer_size(i: &Installer) -> u64 {
+    i.files
+        .iter()
+        .map(|f| f.size)
+        .sum::<u64>()
+        .max(i.total_size)
 }
 
 fn installer_usable(i: &Installer, caps: &Capabilities) -> bool {
@@ -2079,6 +2393,8 @@ mod tests {
             image: String::new(),
             description: String::new(),
             proton: proton::ProtonChoice::default(),
+            dlcs: Vec::new(),
+            usual_exit: None,
         };
         let now = [
             installer("installer_linux_en", "linux", Some("9.9")),
@@ -2088,7 +2404,8 @@ mod tests {
             update_from(&game(Some("1.0.3.7")), &now),
             Some(GameUpdate {
                 version: "1.0.3.8".into(),
-                size: 900
+                size: 900,
+                dlcs: Vec::new(),
             })
         );
         assert_eq!(update_from(&game(Some("1.0.3.8")), &now), None);
@@ -2097,6 +2414,173 @@ mod tests {
         assert_eq!(update_from(&game(Some("1.0")), &gone), None);
         let unversioned = [installer("installer_windows_en", "windows", None)];
         assert_eq!(update_from(&game(Some("1.0")), &unversioned), None);
+    }
+
+    fn test_installer(id: &str, os: &str, lang: &str, version: &str, size: u64) -> Installer {
+        Installer {
+            id: id.into(),
+            name: String::new(),
+            os: os.into(),
+            language: lang.into(),
+            language_full: String::new(),
+            version: Some(version.into()),
+            total_size: size,
+            files: Vec::new(),
+        }
+    }
+
+    fn test_game(os: &str, installer_id: &str, version: &str) -> InstalledGame {
+        InstalledGame {
+            id: 1,
+            title: "T".into(),
+            os: os.into(),
+            version: Some(version.into()),
+            installer_id: installer_id.into(),
+            root: PathBuf::new(),
+            path: PathBuf::new(),
+            size: 0,
+            installed_at: 0,
+            options: GameOptions::default(),
+            image: String::new(),
+            description: String::new(),
+            proton: proton::ProtonChoice::default(),
+            dlcs: Vec::new(),
+            usual_exit: None,
+        }
+    }
+
+    fn test_dlc(id: u64, installers: Vec<Installer>) -> api::DlcProduct {
+        api::DlcProduct {
+            id,
+            title: format!("DLC {id}"),
+            downloads: api::Downloads {
+                installers,
+                ..Default::default()
+            },
+            links: Default::default(),
+        }
+    }
+
+    #[test]
+    fn exit_numbers_match_what_a_shell_reports() {
+        use std::os::unix::process::ExitStatusExt;
+        // A raw wait status: exit code in the high byte, signal in the low.
+        assert_eq!(
+            exit_number(std::process::ExitStatus::from_raw(139 << 8)),
+            Some(139)
+        );
+        assert_eq!(exit_number(std::process::ExitStatus::from_raw(0)), Some(0));
+        assert_eq!(
+            exit_number(std::process::ExitStatus::from_raw(11)),
+            Some(139)
+        );
+    }
+
+    #[test]
+    fn dlc_installer_follows_the_installed_game() {
+        let base = [
+            test_installer("installer_linux_de", "linux", "de", "2.0", 0),
+            test_installer("installer_windows_en", "windows", "en", "2.0", 0),
+        ];
+        let dlc = test_dlc(
+            9,
+            vec![
+                test_installer("installer_windows_en", "windows", "en", "2.0", 1),
+                test_installer("installer_linux_en", "linux", "en", "2.0", 2),
+                test_installer("installer_linux_de", "linux", "de", "2.0", 3),
+            ],
+        );
+        let pick = |g: &InstalledGame, lang| dlc_installer(g, &base, &dlc, lang).map(|i| &*i.id);
+        // Same installer ID as the game's.
+        let linux_de = test_game("linux", "installer_linux_de", "2.0");
+        assert_eq!(pick(&linux_de, "en"), Some("installer_linux_de"));
+        assert_eq!(
+            pick(&test_game("windows", "installer_windows_en", "2.0"), "de"),
+            Some("installer_windows_en")
+        );
+        // Language the game was installed in, though the IDs differ.
+        let base = [test_installer("en1installer0", "linux", "de", "2.0", 0)];
+        assert_eq!(
+            dlc_installer(
+                &test_game("linux", "en1installer0", "2.0"),
+                &base,
+                &dlc,
+                "en"
+            )
+            .map(|i| &*i.id),
+            Some("installer_linux_de")
+        );
+        // No installer for the game's OS: nothing (never the wrong OS).
+        let windows_only = test_dlc(
+            8,
+            vec![test_installer(
+                "installer_windows_en",
+                "windows",
+                "en",
+                "1",
+                1,
+            )],
+        );
+        assert!(dlc_installer(&linux_de, &base, &windows_only, "en").is_none());
+        assert!(dlc_installer(&linux_de, &base, &test_dlc(7, vec![]), "en").is_none());
+    }
+
+    #[test]
+    fn dlc_versions_count_as_updates() {
+        let product = |game_v: &str, dlc_v: &str| api::ProductDetails {
+            id: 1,
+            title: "T".into(),
+            downloads: api::Downloads {
+                installers: vec![test_installer(
+                    "installer_linux_en",
+                    "linux",
+                    "en",
+                    game_v,
+                    100,
+                )],
+                ..Default::default()
+            },
+            description: None,
+            expanded_dlcs: vec![test_dlc(
+                9,
+                vec![test_installer(
+                    "installer_linux_en",
+                    "linux",
+                    "en",
+                    dlc_v,
+                    10,
+                )],
+            )],
+        };
+        let mut g = test_game("linux", "installer_linux_en", "2.0");
+        g.dlcs.push(InstalledDlc {
+            id: 9,
+            title: "Expansion".into(),
+            version: Some("2.0".into()),
+            installer_id: "installer_linux_en".into(),
+        });
+        assert_eq!(game_update(&g, &product("2.0", "2.0")), None);
+        // Only the DLC is newer: the game keeps its version.
+        assert_eq!(
+            game_update(&g, &product("2.0", "2.1")),
+            Some(GameUpdate {
+                version: "2.0".into(),
+                size: 10,
+                dlcs: vec!["Expansion".into()],
+            })
+        );
+        // Both: one update, sizes added up.
+        assert_eq!(
+            game_update(&g, &product("2.1", "2.1")),
+            Some(GameUpdate {
+                version: "2.1".into(),
+                size: 110,
+                dlcs: vec!["Expansion".into()],
+            })
+        );
+        // DLC GOG doesn't list (any more) is left alone.
+        g.dlcs[0].id = 5;
+        assert_eq!(game_update(&g, &product("2.0", "2.1")), None);
     }
 
     #[test]

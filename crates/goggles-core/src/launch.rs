@@ -677,6 +677,26 @@ pub fn native_overrides(dirs: &[&Path]) -> Option<String> {
     })
 }
 
+/// The system's libxcb, loaded ahead of the copy a native game bundles.
+/// GOG's Linux games ship their own (often years old) X libraries and put
+/// them first on the library path, but today's GL drivers need a newer
+/// libxcb (`xcb_send_request_with_fds`, libxcb 1.12+): with the old one, GL
+/// fails to start and the game quits (Victor Vran: exit code 139). libxcb
+/// keeps its ABI, so the newer one serves the game too. `$LIB` is expanded
+/// by the dynamic loader to each program's own library folder, so one value
+/// covers 32- and 64-bit games, in the Flatpak (`lib/i386-linux-gnu`,
+/// `lib/x86_64-linux-gnu`) and on distros (`lib32`/`lib`, `lib`/`lib64`).
+/// Anything the user preloads themselves is kept, after ours.
+const SYSTEM_XCB: &str = "/usr/$LIB/libxcb.so.1";
+
+fn with_system_xcb(user: Option<&str>) -> String {
+    match user.map(str::trim).filter(|u| !u.is_empty()) {
+        Some(u) if u.split([' ', ':']).any(|x| x == SYSTEM_XCB) => u.to_owned(),
+        Some(u) => format!("{SYSTEM_XCB}:{u}"),
+        None => SYSTEM_XCB.to_owned(),
+    }
+}
+
 /// Build the process for a launch spec. No shell is involved anywhere.
 pub fn command(
     spec: &LaunchSpec,
@@ -708,7 +728,14 @@ pub fn command(
         c.arg(&spec.program);
         c
     } else {
-        tokio::process::Command::new(&spec.program)
+        let mut c = tokio::process::Command::new(&spec.program);
+        if !spec.engine {
+            c.env(
+                "LD_PRELOAD",
+                with_system_xcb(std::env::var("LD_PRELOAD").ok().as_deref()),
+            );
+        }
+        c
     };
     cmd.args(&spec.args).current_dir(&spec.cwd);
     with_log(&mut cmd, log)?;
@@ -738,6 +765,18 @@ pub fn regedit_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_xcb_goes_first_and_once() {
+        assert_eq!(with_system_xcb(None), "/usr/$LIB/libxcb.so.1");
+        assert_eq!(with_system_xcb(Some("  ")), "/usr/$LIB/libxcb.so.1");
+        assert_eq!(
+            with_system_xcb(Some("/opt/mine.so")),
+            "/usr/$LIB/libxcb.so.1:/opt/mine.so"
+        );
+        let already = "/opt/a.so /usr/$LIB/libxcb.so.1";
+        assert_eq!(with_system_xcb(Some(already)), already);
+    }
 
     #[test]
     fn windows_args_respect_quotes() {

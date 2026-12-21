@@ -452,7 +452,7 @@ fn cover_base(image: &str) -> Option<String> {
 }
 
 /// A game page on gog.com, or nothing: only these are ever opened.
-fn store_url(raw: &str) -> Option<String> {
+pub(crate) fn store_url(raw: &str) -> Option<String> {
     let u = http::parse_https(raw).ok()?;
     let ok = u.host_str() == Some("www.gog.com")
         && u.port().is_none()

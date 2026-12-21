@@ -30,11 +30,14 @@ Flatpak:
 - [x] Compat libs for older GOG Linux games: libjpeg.so.8, libbsd/libmd, SDL 1.2 (sdl12-compat),
       libFLAC.so.8 (FLAC 1.3.4) + libcaca.so.0 for GOG's DOSBox builds (Cannon Fodder, 2026-12-19),
       GLU. Add more as games report missing libraries (64-bit only so far)
-- [ ] 32-bit versions of the compat libs, if 32-bit Linux games need them
+- [x] Old bundled libxcb (2026-12-20): GOG's native games put their own X libs first, and today's
+      GL drivers need libxcb 1.12+ (Victor Vran, 32-bit: exit 139). Native launches preload
+      `/usr/$LIB/libxcb.so.1` (the loader picks the 32/64-bit folder); Victor Vran then runs
+- [ ] 32-bit versions of the compat libs, if 32-bit Linux games need them (Victor Vran needed none)
 - [x] innoextract (upstream master 6e9e34e, 1.10-dev) + static Boost 1.92 built in
 - [x] Windows games: umu-launcher 1.4.4 zipapp built in (it downloads Proton + Steam
       Runtime itself on first use); Compat.i386 + GL32 extensions added
-- [ ] Test in the Flatpak: a Linux game, a 32-bit Linux game, a Windows game via umu,
+- [ ] Test in the Flatpak: a Linux game, a 32-bit Linux game (Victor Vran works, 2026-12-20), a Windows game via umu,
       sign-in window, keyring restore (Beneath a Steel Sky: libs now resolve, needs a play test)
 - [x] Offline Rust build: `scripts/gen-cargo-sources.py` → `packaging/flatpak/cargo-sources.json`
       (rerun when Cargo.lock changes)
@@ -88,7 +91,13 @@ Housekeeping:
       installed builds, download GE-Proton releases (SHA-512 + GitHub SHA-256, safe unpack,
       marker file; only Goggles' own builds can be removed). User to test in the Flatpak
 - [x] Game updates: after each refresh, installed games are checked against GOG's installer versions; Update lays the new installer over the game folder (saves kept, undone on failure). Full installers only, no GOG patches. User to test.
-- [ ] DLC management (waiting: no owned game has DLC to test with; plan is to reuse the update merge to lay DLC installers over the game folder)
+- [x] DLC (2026-12-20; tested with Victor Vran + Fractured Worlds, Linux, plays with the DLC): details panel "DLC (n of m owned)" lists
+      each DLC (installed / Install + size / not owned / no installer for this OS / install the game
+      first) and "Install all". Installs lay the DLC's installer (same OS + language as the game)
+      over the game folder with the update merge; recorded in installed.json (`dlcs`). Updates also
+      re-lay installed DLC GOG has a newer version of (a DLC-only update counts). No DLC uninstall
+      (removing the game removes them). Not-owned DLC have a "Store page" button; the page reloads
+      when a purchase is noticed on window focus
 - [x] Extras/goodies downloads: Extras section in the details panel; saved as GOG ships them under `<install folder>/Extras/<game>/`. User to test.
 - [x] Cloud saves (Windows games: automatic sync around play, per-game switch, conflict prompt, backups of replaced saves)
 - [x] Wishlist (2026-12-20): "Wishlist" tab with covers, platforms and prices (sale badges) in
@@ -154,6 +163,10 @@ Housekeeping:
 - [x] Proton first-launch download shown in the details panel (umu log lines)
 - [x] Games that close within 10 s of starting: toast + reason (missing library / exit code)
       + "Open log" button
+- [x] Usual exit code (2026-12-20): learned from sessions of 10 s+ (Victor Vran always exits 139,
+      the game crashing on the way out); a quick exit with it is the player quitting, not a failure
+- [x] Purchases noticed after a store page is opened from Goggles: for 15 min, checked on focus
+      (every 3 s at most) and every 30 s (DLC bought in the browser showed "Not owned" until a restart)
 - [x] "Games at once" applies at once (2026-12-20): raising adds slots; lowering takes free
       slots now and busy ones as their games finish
 - [x] Card hover tooltip only when the title is cut off (wishlist cards: also the old price)

@@ -232,7 +232,7 @@ impl GogClient {
     pub async fn product(&self, id: u64) -> Result<ProductDetails> {
         let mut u = url(&format!("https://api.gog.com/products/{id}"))?;
         u.query_pairs_mut()
-            .append_pair("expand", "downloads,description")
+            .append_pair("expand", "downloads,description,expanded_dlcs")
             .append_pair("locale", "en-US");
         self.get_json(u).await
     }
@@ -404,6 +404,28 @@ pub struct ProductDetails {
     pub downloads: Downloads,
     #[serde(default)]
     pub description: Option<Description>,
+    /// The game's DLC, with their own installers.
+    #[serde(default)]
+    pub expanded_dlcs: Vec<DlcProduct>,
+}
+
+/// One DLC of a game, as `expand=expanded_dlcs` lists it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DlcProduct {
+    pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub downloads: Downloads,
+    #[serde(default)]
+    pub links: ProductLinks,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProductLinks {
+    /// The product's store page.
+    #[serde(default)]
+    pub product_card: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
