@@ -71,6 +71,9 @@ impl Paths {
     pub fn cloud_dir(&self) -> PathBuf {
         self.data_dir.join("cloud-saves")
     }
+    pub fn protondb_file(&self) -> PathBuf {
+        self.cache_dir.join("protondb.json")
+    }
     pub fn covers_dir(&self) -> PathBuf {
         self.cache_dir.join("covers")
     }
@@ -114,6 +117,9 @@ pub struct Settings {
     /// Refuse to install files GOG publishes no checksum for.
     pub require_checksums: bool,
     pub runner: Runner,
+    /// Show ProtonDB ratings for games that need Proton (asks
+    /// protondb.com about each such game opened).
+    pub protondb: bool,
 }
 
 impl Default for Settings {
@@ -126,6 +132,7 @@ impl Default for Settings {
             keep_installers: false,
             require_checksums: false,
             runner: Runner::Auto,
+            protondb: true,
         }
     }
 }
@@ -168,6 +175,7 @@ pub struct SettingsPatch {
     pub keep_installers: Option<bool>,
     pub require_checksums: Option<bool>,
     pub runner: Option<Runner>,
+    pub protondb: Option<bool>,
 }
 
 impl Settings {
@@ -189,6 +197,9 @@ impl Settings {
         }
         if let Some(v) = p.runner {
             self.runner = v;
+        }
+        if let Some(v) = p.protondb {
+            self.protondb = v;
         }
         self.clamp();
     }

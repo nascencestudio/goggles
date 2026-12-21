@@ -95,13 +95,19 @@ Working: sign-in, library, search/filter, details, install (native Linux and,
 via innoextract, Windows), resume/cancel, uninstall, launch/stop (native, or
 umu-run/wine for Windows games), game updates (full installers), DLC, extras/goodies,
 cloud saves for Windows games, a wishlist (with store prices and catalog
-search), settings. GOG's Diablo and Hellfire are played
+search), ProtonDB ratings for games without a Linux version, settings. GOG's Diablo and Hellfire are played
 with [DevilutionX](https://github.com/diasurgical/devilutionX) when it's
 available (the Flatpak includes it): their menus don't draw under Wine
 ([Wine bug 59782](https://bugs.winehq.org/show_bug.cgi?id=59782)). GOG's Wine
 launch options stay in the Play menu.
 
 DLC can be added to installed games, and updates keep it in step.
+
+ProtonDB ratings: when you open a game that has no Linux version, Goggles asks
+GOG's GamesDB for its Steam ID and protondb.com for that game's rating (the
+Steam version's, which GOG's build usually matches). ProtonDB sees which of
+those games you open; nothing else is sent, and answers are cached for a day.
+Turn it off in Settings.
 
 Not yet: GOG's patch files (updates use full installers), removing a single DLC.
 Goggles is a Linux client; macOS games aren't supported.

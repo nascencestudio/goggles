@@ -23,6 +23,7 @@ use goggles_core::{
 
 use goggles_core::api::WorksOn;
 use goggles_core::proton::{self, CancellationToken, GeRelease, ProtonBuild, ProtonChoice};
+use goggles_core::protondb::Rating;
 use goggles_core::store::{StoreDetails, StoreItem};
 
 use crate::clipboard_watch;
@@ -73,6 +74,7 @@ enum Msg {
     /// Catalog search results for a query.
     StoreSearch(String, Result<Vec<StoreItem>, String>),
     StoreDetails(u64, Result<StoreDetails, String>),
+    ProtonDb(u64, Result<Option<Rating>, String>),
 }
 
 struct UiEvents {
@@ -163,6 +165,8 @@ enum Action {
     ClearStoreSearch,
     /// Open a gog.com page (already checked to be one by the core).
     OpenStorePage(String),
+    /// Open a page Goggles built itself (e.g. a game's ProtonDB page).
+    OpenLink(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -318,6 +322,8 @@ pub struct GogglesApp {
     /// after it's taken off the wishlist).
     store_selected: Option<StoreItem>,
     store_details: HashMap<u64, Fetch<StoreDetails>>,
+    /// ProtonDB ratings of games that need Proton, asked when opened.
+    protondb: HashMap<u64, Fetch<Option<Rating>>>,
     login: Login,
     toasts: Vec<Toast>,
     actions: Vec<Action>,
@@ -385,6 +391,7 @@ impl GogglesApp {
             store_hits: Fetch::NotLoaded,
             store_selected: None,
             store_details: HashMap::new(),
+            protondb: HashMap::new(),
             login: Login::Idle,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -613,6 +620,16 @@ impl GogglesApp {
                             self.toast(format!("Couldn't {what} the wishlist: {e}"), true);
                         }
                     }
+                }
+                Msg::ProtonDb(id, r) => {
+                    let st = match r {
+                        Ok(rating) => Fetch::Ready(rating),
+                        Err(e) => {
+                            tracing::warn!("ProtonDB rating of {id} unavailable: {e}");
+                            Fetch::Failed(e)
+                        }
+                    };
+                    self.protondb.insert(id, st);
                 }
                 Msg::StoreDetails(id, r) => {
                     let st = match r {
@@ -1069,6 +1086,7 @@ impl GogglesApp {
                     self.store_query.clear();
                     self.store_hits = Fetch::NotLoaded;
                 }
+                Action::OpenLink(url) => open_external(url.as_ref(), &mut self.toasts),
                 Action::OpenStorePage(url) => {
                     self.watch_store();
                     open_external(url.as_ref(), &mut self.toasts);
@@ -2014,6 +2032,7 @@ impl GogglesApp {
                         }
                     });
                 }
+                self.protondb_badge(ui, &g);
                 if let Some(inst) = &g.installed {
                     let ver = inst
                         .version
@@ -2045,6 +2064,58 @@ impl GogglesApp {
                         });
                 }
             });
+    }
+
+    /// ProtonDB's rating, for games with no Linux version (they run with
+    /// Proton). Asked once per game when its page is opened.
+    fn protondb_badge(&mut self, ui: &mut egui::Ui, g: &GameView) {
+        let needs_proton = !g.platforms.linux && (g.platforms.windows || g.platforms.mac);
+        if !needs_proton || !self.settings.protondb {
+            return;
+        }
+        let id = g.id;
+        let rating = match self.protondb.get(&id) {
+            None => {
+                self.protondb.insert(id, Fetch::Loading);
+                self.spawn(move |core| async move {
+                    Msg::ProtonDb(id, core.protondb(id).await.map_err(s))
+                });
+                return;
+            }
+            Some(Fetch::Ready(r)) => r.clone(),
+            // Nothing while asking, and nothing if ProtonDB couldn't be
+            // reached (logged): the rating is a nice extra, not news.
+            Some(_) => return,
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ProtonDB").color(TEXT_DIM).size(13.0));
+            let Some(r) = rating else {
+                ui.label(RichText::new("no rating").color(TEXT_FAINT).size(13.0))
+                    .on_hover_text("Not on Steam, or not rated on ProtonDB yet");
+                return;
+            };
+            let (fill, text) = tier_colors(&r.tier);
+            let mut name = r.tier.clone();
+            if let Some(c) = name.get_mut(..1) {
+                c.make_ascii_uppercase();
+            }
+            let pill = egui::Button::new(RichText::new(name).color(text).strong().size(12.0))
+                .fill(fill)
+                .corner_radius(4)
+                .min_size(vec2(0.0, 20.0));
+            let reports = match r.total {
+                1 => "1 report".to_string(),
+                n => format!("{n} reports"),
+            };
+            let hover = format!(
+                "How the Steam version runs with Proton ({} confidence, {reports}). GOG's build usually behaves the same. Click to open ProtonDB.",
+                if r.confidence.is_empty() { "unknown" } else { &r.confidence }
+            );
+            if ui.add(pill).on_hover_text(&hover).clicked() {
+                self.actions.push(Action::OpenLink(r.url()));
+            }
+            ui.label(RichText::new(reports).color(TEXT_FAINT).size(12.0));
+        });
     }
 
     /// The game's DLC: what's owned and installed, and Install for owned
@@ -2829,6 +2900,20 @@ impl GogglesApp {
                     if ui.checkbox(&mut keep, "Leave downloads on disk").changed() {
                         self.actions.push(Action::Patch(SettingsPatch {
                             keep_installers: Some(keep),
+                            ..Default::default()
+                        }));
+                    }
+                    ui.end_row();
+
+                    ui.label("ProtonDB ratings")
+                        .on_hover_text("For games without a Linux version, Goggles asks protondb.com how well the Steam version runs with Proton. ProtonDB sees which of those games you open (one request a day per game, no cookies).");
+                    let mut pdb = st.protondb;
+                    if ui.checkbox(&mut pdb, "Show for Windows-only games").changed() {
+                        if !pdb {
+                            self.protondb.clear();
+                        }
+                        self.actions.push(Action::Patch(SettingsPatch {
+                            protondb: Some(pdb),
                             ..Default::default()
                         }));
                     }
@@ -3666,6 +3751,19 @@ fn game_card(
         resp.on_hover_text_at_pointer(&g.title)
     } else {
         resp
+    }
+}
+
+/// ProtonDB's own tier colours: (fill, text).
+fn tier_colors(tier: &str) -> (Color32, Color32) {
+    let dark = Color32::from_rgb(0x12, 0x14, 0x18);
+    match tier {
+        "platinum" => (Color32::from_rgb(0xb4, 0xc7, 0xdc), dark),
+        "gold" => (Color32::from_rgb(0xcf, 0xb5, 0x3b), dark),
+        "silver" => (Color32::from_rgb(0xa6, 0xa6, 0xa6), dark),
+        "bronze" => (Color32::from_rgb(0xcd, 0x7f, 0x32), dark),
+        "borked" => (Color32::from_rgb(0xd9, 0x3b, 0x3b), Color32::WHITE),
+        _ => (CARD_HOVER, TEXT_DIM),
     }
 }
 

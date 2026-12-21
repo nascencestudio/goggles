@@ -108,6 +108,11 @@ Housekeeping:
       checked live (`live_store_public`). User to test add/remove; `live_wishlist_read`
       (signed in, read-only) checks the wishlist.json shape and account country
 
+- [x] ProtonDB rating (2026-12-20) in the details panel of games with no Linux version: GOG
+      GamesDB gives the Steam ID, ProtonDB's (undocumented) summary JSON the tier; colour pill
+      links to the ProtonDB page. Public, no cookies, cached a day on disk (cache/protondb.json).
+      On by default; Settings > "ProtonDB ratings" turns it off
+
 ## Small polish
 - [x] Launch menu next to Play: every launchable task from the GOG manifest (skip launchers,
       start expansions directly, e.g. Diablo / Hellfire)

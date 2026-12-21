@@ -23,6 +23,7 @@ pub mod http;
 pub mod install;
 pub mod launch;
 pub mod proton;
+pub mod protondb;
 pub mod sandbox;
 pub mod store;
 
@@ -373,6 +374,7 @@ pub struct Goggles {
     cloud_lock: tokio::sync::Mutex<()>,
     /// Cover bases of store games (wishlist, search), by ID.
     store_covers: Mutex<HashMap<u64, String>>,
+    protondb: protondb::ProtonDb,
 }
 
 /// Install/update slots ("Games at once"), resizable while jobs run.
@@ -436,6 +438,7 @@ fn write<T>(m: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 impl Goggles {
     pub fn new(paths: Paths, events: Arc<dyn Events>) -> Result<Arc<Self>> {
         let http = http::client()?;
+        let http_for_protondb = http.clone();
         let settings = Settings::load(&paths);
         let library: LibraryCache = fsutil::load_json_or_default(&paths.library_file());
         let installed: InstalledDb = fsutil::load_json_or_default(&paths.installed_file());
@@ -458,6 +461,7 @@ impl Goggles {
             cloud_games: Mutex::new(HashMap::new()),
             cloud_lock: tokio::sync::Mutex::new(()),
             store_covers: Mutex::new(HashMap::new()),
+            protondb: protondb::ProtonDb::new(http_for_protondb, paths.protondb_file()),
             paths,
         }))
     }
@@ -631,6 +635,15 @@ impl Goggles {
     /// Add a game to the wishlist or take it off; returns the IDs now on it.
     pub async fn set_wishlisted(&self, id: u64, on: bool) -> Result<Vec<u64>> {
         store::set_wishlisted(&self.api, id, on).await
+    }
+
+    /// The game's ProtonDB rating (see [`protondb`]), unless switched off
+    /// in settings.
+    pub async fn protondb(&self, id: u64) -> Result<Option<protondb::Rating>> {
+        if !read(&self.settings).protondb {
+            return Ok(None);
+        }
+        self.protondb.rating(id).await
     }
 
     /// A store game's description and credits. Public: no sign-in needed.
