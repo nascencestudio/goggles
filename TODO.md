@@ -8,7 +8,7 @@ Fedora, Mint), **AUR** for Arch-family, optional `.deb`/`.rpm` on GitHub Release
 linking WebKitGTK); main `goggles` links only libc. Without `goggles-login`/WebKit, sign-in
 falls back to the user's browser + clipboard pickup. So an **AppImage** is now easy.
 
-- [ ] User to try the new sign-in window and the browser fallback
+- [x] User to try the new sign-in window and the browser fallback (both work, 2026-12-20)
 - [x] Every package must ship `goggles-login` **next to** `goggles` (it's only looked up there):
       checked 2026-12-20, Flatpak `/app/bin`, AppImage `usr/bin`, AUR `/usr/bin`
 
