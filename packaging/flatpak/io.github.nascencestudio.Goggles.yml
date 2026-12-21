@@ -425,6 +425,10 @@ modules:
         /app/share/icons/hicolor/512x512/apps/io.github.nascencestudio.Goggles.png
       - install -Dm644 packaging/io.github.nascencestudio.Goggles.metainfo.xml
         /app/share/metainfo/io.github.nascencestudio.Goggles.metainfo.xml
+      # The icon fonts are built into the binary; their license (CC BY 4.0 /
+      # SIL OFL 1.1) asks for attribution wherever they're distributed.
+      - install -Dm644 crates/goggles/assets/fonts/LICENSE-fontawesome.txt
+        /app/share/licenses/io.github.nascencestudio.Goggles/goggles/LICENSE-fontawesome.txt
     sources:
       # Local checkout. For Flathub this becomes a git source pinned to a tag.
       - type: dir

@@ -1,6 +1,6 @@
 # TODO
 
-## Packaging & distribution (next up)
+## Packaging & distribution
 
 Plan agreed 2026-12-13: **Flatpak first** (covers Bazzite, SteamOS, Ubuntu, Pop!_OS,
 Fedora, Mint), **AUR** for Arch-family, optional `.deb`/`.rpm` on GitHub Releases.
@@ -9,7 +9,8 @@ linking WebKitGTK); main `goggles` links only libc. Without `goggles-login`/WebK
 falls back to the user's browser + clipboard pickup. So an **AppImage** is now easy.
 
 - [ ] User to try the new sign-in window and the browser fallback
-- [ ] Every package must ship `goggles-login` **next to** `goggles` (it's only looked up there)
+- [x] Every package must ship `goggles-login` **next to** `goggles` (it's only looked up there):
+      checked 2026-12-20, Flatpak `/app/bin`, AppImage `usr/bin`, AUR `/usr/bin`
 
 Decisions needed before starting:
 - [x] App ID: `io.github.nascencestudio.Goggles` (decided 2026-12-14; `goggles_core::APP_ID`)
@@ -62,17 +63,22 @@ Other channels:
       AppImage (built on Ubuntu 22.04, pinned type2 runtime) -> **draft** release with SHA256SUMS
       and build provenance. Tag must match Cargo.toml + metainfo. Manual run = artifacts only
 - [x] Manual runs pass (Flatpak ~17 min, AppImage ~6 min); v0.1.0 tagged 2026-12-19
-- [ ] (On hold, 2026-12-19: user wants features finished first.) Publish the v0.1.0 draft
-      release (or delete it and tag a later version), and upload packaging/aur/ to the AUR
-      (user needs an AUR account + SSH key). Bump pkgver/updpkgsums/.SRCINFO if re-tagged
+- [ ] (On hold until the user says go.) Features are finished as of 2026-12-20 (only DLC is
+      left, blocked on a game to test with). v0.1.0 predates the wishlist, the polish fixes and
+      the license-file/wording fixes in the packages, so **tag a new version** (bump Cargo.toml +
+      metainfo) instead of publishing the v0.1.0 draft, and delete that draft. Then upload
+      packaging/aur/ to the AUR (user needs an AUR account + SSH key): bump pkgver, updpkgsums,
+      regenerate .SRCINFO
 - [ ] AppImage zsync update info (optional)
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)
 
 Housekeeping:
-- [ ] Font Awesome attribution in the About/README (CC BY 4.0) is in place; keep it in packages
-- [ ] Use "for GOG" wording only; no GOG logo
-- [ ] README note: uses the GOG Galaxy public client ID, like every third-party client
+- [x] Font Awesome attribution (2026-12-20): in the README and assets/fonts/; its license file now
+      ships in the Flatpak, AppImage and AUR package (AUR license= lists OFL-1.1, CC-BY-4.0)
+- [x] "for GOG" wording only, no GOG logo (checked 2026-12-20): desktop GenericName "Game Library"
+      (was "GOG Client"); README and metainfo say unofficial / not affiliated with GOG
+- [x] README note: uses the GOG Galaxy public client ID, like every third-party client (in "Sign in")
 
 ## Features not built yet
 - [x] Store button (gog.com in the browser; GOG has no purchase API) + red badge on Refresh
@@ -142,7 +148,7 @@ Housekeeping:
       GOG's Wine tasks stay in the menu. Binary: next to `goggles`, else PATH.
 - [x] Play-tested from the installed Flatpak: Diablo plays well (2026-12-18)
 - [x] Hellfire (DevilutionX) plays well from the Flatpak (2026-12-18)
-- [ ] AUR PKGBUILD: optdepends `devilutionx`
+- [x] AUR PKGBUILD: optdepends `devilutionx`
 - [ ] `Execute` script actions (redistributables, `directplay.cmd` "as admin") are skipped
       on purpose; revisit only if a game needs one (e.g. DirectPlay for LAN multiplayer)
 - [x] Proton first-launch download shown in the details panel (umu log lines)

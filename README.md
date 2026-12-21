@@ -4,6 +4,9 @@ A fast, security-first, unofficial client for GOG on Linux. Native Rust througho
 `goggles-core` library and an egui (dark mode) desktop app. There is no web UI,
 no JavaScript and no IPC layer.
 
+Goggles is not affiliated with or endorsed by GOG sp. z o.o. "GOG" is used only
+to say what Goggles works with.
+
 ![Goggles library with a game's details](packaging/screenshots/library.png)
 
 ## Build & run

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Goggles
-GenericName=GOG Client
-Comment=A fast, secure GOG game library client
+GenericName=Game Library
+Comment=A fast, secure client for your GOG game library
 Exec=goggles
 Icon=io.github.nascencestudio.Goggles
 Terminal=false

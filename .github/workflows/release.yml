@@ -153,6 +153,9 @@ jobs:
           install -Dm644 packaging/${APP_ID}.metainfo.xml $d/usr/share/metainfo/${APP_ID}.metainfo.xml
           install -Dm644 crates/goggles/assets/icon.png \
             $d/usr/share/icons/hicolor/512x512/apps/${APP_ID}.png
+          # Ours, and the icon fonts' (built into the binary; attribution required).
+          install -Dm644 -t $d/usr/share/licenses/${APP_ID} LICENSE \
+            crates/goggles/assets/fonts/LICENSE-fontawesome.txt
           cp $d/usr/share/applications/${APP_ID}.desktop $d/
           cp crates/goggles/assets/icon.png $d/${APP_ID}.png
           ln -s ${APP_ID}.png $d/.DirIcon

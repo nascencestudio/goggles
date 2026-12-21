@@ -8,7 +8,8 @@ pkgrel=1
 pkgdesc='A fast, security-first, unofficial client for GOG'
 arch=('x86_64' 'aarch64')
 url='https://github.com/nascencestudio/goggles'
-license=('GPL-3.0-or-later')
+# Bundled icon fonts (Font Awesome Free): OFL-1.1 fonts, CC-BY-4.0 icons.
+license=('GPL-3.0-or-later' 'OFL-1.1' 'CC-BY-4.0')
 # goggles itself needs only glibc; goggles-login (the sign-in window) uses
 # WebKitGTK. The Secret Service (e.g. GNOME Keyring, KWallet) stores sign-in.
 depends=('glibc' 'gcc-libs' 'webkit2gtk-4.1' 'gtk3' 'glib2')
@@ -54,5 +55,7 @@ package() {
   install -Dm644 "packaging/$id.metainfo.xml" "$pkgdir/usr/share/metainfo/$id.metainfo.xml"
   install -Dm644 crates/goggles/assets/icon.png \
     "$pkgdir/usr/share/icons/hicolor/512x512/apps/$id.png"
-  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+  # The icon fonts are built into the binary; their license asks for attribution.
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE \
+    crates/goggles/assets/fonts/LICENSE-fontawesome.txt
 }
