@@ -66,12 +66,10 @@ Other channels:
       AppImage (built on Ubuntu 22.04, pinned type2 runtime) -> **draft** release with SHA256SUMS
       and build provenance. Tag must match Cargo.toml + metainfo. Manual run = artifacts only
 - [x] Manual runs pass (Flatpak ~17 min, AppImage ~6 min); v0.1.0 tagged 2026-12-19
-- [ ] (On hold until the user says go.) Features are finished as of 2026-12-20 (only DLC is
-      left, blocked on a game to test with). v0.1.0 predates the wishlist, the polish fixes and
-      the license-file/wording fixes in the packages, so **tag a new version** (bump Cargo.toml +
-      metainfo) instead of publishing the v0.1.0 draft, and delete that draft. Then upload
-      packaging/aur/ to the AUR (user needs an AUR account + SSH key): bump pkgver, updpkgsums,
-      regenerate .SRCINFO
+- [x] v0.2.0 released 2026-12-20 (Flatpak bundle + AppImage, SHA256SUMS and provenance checked);
+      the outdated v0.1.0 draft deleted (the user's empty "Initial Release" on v0.1.0 kept).
+      packaging/aur/ bumped to 0.2.0 (checksum of the tag tarball; test-built with makepkg)
+- [ ] Upload packaging/aur/ to the AUR (user needs an AUR account + SSH key)
 - [ ] AppImage zsync update info (optional)
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)

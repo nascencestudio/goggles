@@ -3,7 +3,7 @@
 # After tagging a release: bump pkgver, reset pkgrel=1, then
 #   updpkgsums && makepkg --printsrcinfo > .SRCINFO
 pkgname=goggles
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='A fast, security-first, unofficial client for GOG'
 arch=('x86_64' 'aarch64')
@@ -23,7 +23,7 @@ optdepends=(
 )
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('d212ed67ce6199f02c26232fcacbf8136bc519707bf3872db13b38b3aa318e1c')
+sha256sums=('48a3f62cc0bd0ca977d223e48d458a1eb39ff64bf0c19428359878a75fe23d9d')
 
 prepare() {
   cd "$pkgname-$pkgver"
