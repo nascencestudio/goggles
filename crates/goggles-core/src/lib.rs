@@ -28,7 +28,6 @@ pub mod store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -319,7 +318,7 @@ pub struct Goggles {
     library: RwLock<LibraryCache>,
     installed: Mutex<InstalledDb>,
     jobs: Mutex<HashMap<u64, CancellationToken>>,
-    game_slots: Arc<Semaphore>,
+    game_slots: GameSlots,
     running: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     /// What the account owned at the last library refresh, to count new
     /// purchases against (see `new_purchases`).
@@ -334,6 +333,54 @@ pub struct Goggles {
     cloud_lock: tokio::sync::Mutex<()>,
     /// Cover bases of store games (wishlist, search), by ID.
     store_covers: Mutex<HashMap<u64, String>>,
+}
+
+/// Install/update slots ("Games at once"), resizable while jobs run.
+struct GameSlots {
+    sem: Arc<Semaphore>,
+    /// Slots still to take away after the setting was lowered while they
+    /// were in use: each is dropped as it's handed back.
+    debt: Mutex<usize>,
+}
+
+impl GameSlots {
+    fn new(n: usize) -> Self {
+        GameSlots {
+            sem: Arc::new(Semaphore::new(n)),
+            debt: Mutex::new(0),
+        }
+    }
+
+    /// More slots are added at once; fewer take away free slots now and
+    /// busy ones as their games finish.
+    fn resize(&self, from: usize, to: usize) {
+        let mut debt = lock(&self.debt);
+        if to > from {
+            let more = to - from;
+            let repaid = more.min(*debt);
+            *debt -= repaid;
+            self.sem.add_permits(more - repaid);
+        } else if from > to {
+            let fewer = from - to;
+            *debt += fewer - self.sem.forget_permits(fewer);
+        }
+    }
+
+    /// Wait for a free slot.
+    async fn acquire(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        loop {
+            let p = Arc::clone(&self.sem)
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::Cancelled)?;
+            let mut debt = lock(&self.debt);
+            if *debt == 0 {
+                return Ok(p);
+            }
+            *debt -= 1;
+            p.forget();
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -362,7 +409,7 @@ impl Goggles {
             library: RwLock::new(library),
             installed: Mutex::new(installed),
             jobs: Mutex::new(HashMap::new()),
-            game_slots: Arc::new(Semaphore::new(slots)),
+            game_slots: GameSlots::new(slots),
             running: Mutex::new(HashMap::new()),
             owned_at_refresh: Mutex::new(None),
             updates: Mutex::new(HashMap::new()),
@@ -703,8 +750,10 @@ impl Goggles {
 
     pub fn update_settings(&self, patch: SettingsPatch) -> Result<Settings> {
         let mut s = write(&self.settings);
+        let before = s.parallel_games as usize;
         s.apply(patch);
         s.save(&self.paths)?;
+        self.game_slots.resize(before, s.parallel_games as usize);
         Ok(s.clone())
     }
 
@@ -813,7 +862,7 @@ impl Goggles {
     ) -> Result<()> {
         let _slot = tokio::select! {
             _ = cancel.cancelled() => return Err(Error::Cancelled),
-            p = Arc::clone(&self.game_slots).acquire_owned() => p.map_err(|_| Error::Cancelled)?,
+            p = self.game_slots.acquire() => p?,
         };
         self.emit(id, Phase::Preparing, 0, 0, 0, None);
 
@@ -896,7 +945,7 @@ impl Goggles {
     async fn run_update(&self, id: u64, cancel: &CancellationToken) -> Result<()> {
         let _slot = tokio::select! {
             _ = cancel.cancelled() => return Err(Error::Cancelled),
-            p = Arc::clone(&self.game_slots).acquire_owned() => p.map_err(|_| Error::Cancelled)?,
+            p = self.game_slots.acquire() => p?,
         };
         self.emit(id, Phase::Preparing, 0, 0, 0, None);
         let record = lock(&self.installed)
@@ -1030,16 +1079,10 @@ impl Goggles {
         let dl_dir = root.join(".goggles-downloads").join(format!("{id}-{key}"));
 
         // Progress reporter: samples the byte counter 4x a second.
-        let received = Arc::new(AtomicU64::new(0));
-        let total = installer
-            .files
-            .iter()
-            .map(|f| f.size)
-            .sum::<u64>()
-            .max(installer.total_size);
+        let progress = download::Progress::new(&installer.files, installer.total_size);
         let reporter_stop = cancel.child_token();
         let reporter = {
-            let received = Arc::clone(&received);
+            let progress = Arc::clone(&progress);
             let stop = reporter_stop.clone();
             let events = Arc::clone(&self.events);
             tokio::spawn(async move {
@@ -1050,7 +1093,7 @@ impl Goggles {
                         _ = stop.cancelled() => break,
                         _ = tick.tick() => {}
                     }
-                    let now = received.load(Ordering::Relaxed);
+                    let now = progress.done();
                     let dt = last_t.elapsed().as_secs_f64().max(1e-3);
                     let inst = now.saturating_sub(last) as f64 / dt;
                     speed = if speed == 0.0 {
@@ -1063,7 +1106,7 @@ impl Goggles {
                         game_id: id,
                         phase: Phase::Downloading,
                         done: now,
-                        total,
+                        total: progress.total(),
                         speed: speed as u64,
                         message: None,
                     });
@@ -1075,7 +1118,7 @@ impl Goggles {
             require_checksums: settings.require_checksums,
         };
         let files =
-            download::download_installer(&self.api, installer, &dl_dir, &opts, cancel, &received)
+            download::download_installer(&self.api, installer, &dl_dir, &opts, cancel, &progress)
                 .await;
         reporter_stop.cancel();
         let _ = reporter.await;
@@ -1086,6 +1129,7 @@ impl Goggles {
             .ok_or_else(|| Error::Install("installer has no files".into()))?;
 
         // Install into a staging dir, then move into place.
+        let total = progress.total();
         self.emit(id, Phase::Installing, total, total, 0, None);
         if staging.exists() {
             std::fs::remove_dir_all(staging)?;
@@ -1202,16 +1246,11 @@ impl Goggles {
             .join("Extras")
             .join(fsutil::safe_dir_name(&product.title, game));
 
-        let total = files
-            .iter()
-            .map(|f| f.size)
-            .sum::<u64>()
-            .max(bonus.total_size);
-        let received = Arc::new(AtomicU64::new(0));
+        let progress = download::Progress::new(&files, bonus.total_size);
         let stop = cancel.child_token();
         let reporter = {
-            let (received, stop, events) = (
-                Arc::clone(&received),
+            let (progress, stop, events) = (
+                Arc::clone(&progress),
                 stop.clone(),
                 Arc::clone(&self.events),
             );
@@ -1226,8 +1265,8 @@ impl Goggles {
                         game_id: game,
                         extra_id: extra,
                         state: ExtraState::Downloading {
-                            done: received.load(Ordering::Relaxed),
-                            total,
+                            done: progress.done(),
+                            total: progress.total(),
                         },
                     });
                 }
@@ -1238,7 +1277,7 @@ impl Goggles {
             require_checksums: settings.require_checksums,
         };
         let got =
-            download::download_files(&self.api, &files, &work, &opts, cancel, &received).await;
+            download::download_files(&self.api, &files, &work, &opts, cancel, &progress).await;
         stop.cancel();
         let _ = reporter.await;
         let got = got?;
@@ -1949,6 +1988,46 @@ fn pick_installer<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn game_slots_resize_while_busy() {
+        use super::GameSlots;
+        use std::time::Duration;
+        async fn blocked(slots: &GameSlots) -> bool {
+            tokio::time::timeout(Duration::from_millis(20), slots.acquire())
+                .await
+                .is_err()
+        }
+        let slots = GameSlots::new(2);
+        let a = slots.acquire().await.unwrap();
+        let b = slots.acquire().await.unwrap();
+        // Lowered to 1 while both are busy: when one finishes, the other
+        // still fills the only slot.
+        slots.resize(2, 1);
+        drop(a);
+        assert!(blocked(&slots).await);
+        drop(b);
+        let c = slots.acquire().await.unwrap();
+        assert!(blocked(&slots).await);
+        // Raised to 3: two more at once.
+        slots.resize(1, 3);
+        let _d = slots.acquire().await.unwrap();
+        let _e = slots.acquire().await.unwrap();
+        assert!(blocked(&slots).await);
+        drop(c);
+        let _f = slots.acquire().await.unwrap();
+
+        // Lowered and raised back before anything finished: no change.
+        let slots = GameSlots::new(2);
+        let _a = slots.acquire().await.unwrap();
+        let b = slots.acquire().await.unwrap();
+        slots.resize(2, 1);
+        slots.resize(1, 2);
+        assert_eq!(*super::lock(&slots.debt), 0);
+        assert!(blocked(&slots).await);
+        drop(b);
+        let _b = slots.acquire().await.unwrap();
+    }
+
     use super::*;
 
     #[test]

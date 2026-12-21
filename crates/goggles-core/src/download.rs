@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -22,6 +22,51 @@ use crate::fsutil;
 const MAX_ATTEMPTS: u32 = 4;
 const WRITE_BUFFER: usize = 1 << 20;
 
+/// A job's byte counts, for progress. `total` starts as GOG's sizes,
+/// which its API rounds to whole MiB, and is corrected as each file's exact
+/// size is learned, so progress can't read past 100%.
+pub struct Progress {
+    received: AtomicU64,
+    /// Signed: corrections may briefly take it below zero.
+    total: AtomicI64,
+}
+
+impl Progress {
+    /// `files` are the files about to be downloaded; `fallback` is used
+    /// when GOG lists no per-file sizes.
+    pub fn new(files: &[InstallerFile], fallback: u64) -> Arc<Self> {
+        let sum: u64 = files.iter().map(|f| f.size).sum();
+        Arc::new(Progress {
+            received: AtomicU64::new(0),
+            total: AtomicI64::new(
+                i64::try_from(if sum > 0 { sum } else { fallback }).unwrap_or(i64::MAX),
+            ),
+        })
+    }
+
+    pub fn done(&self) -> u64 {
+        self.received.load(Ordering::Relaxed)
+    }
+
+    /// Never less than what has arrived.
+    pub fn total(&self) -> u64 {
+        u64::try_from(self.total.load(Ordering::Relaxed))
+            .unwrap_or(0)
+            .max(self.done())
+    }
+
+    /// Swap a file's estimated size for its exact one.
+    fn correct(&self, estimate: u64, exact: u64) {
+        if estimate == 0 {
+            // Not part of the per-file sum the total started from.
+            return;
+        }
+        let delta = exact as i128 - estimate as i128;
+        let delta = i64::try_from(delta).unwrap_or(0);
+        self.total.fetch_add(delta, Ordering::Relaxed);
+    }
+}
+
 pub struct DownloadOptions {
     pub parallel_files: usize,
     pub require_checksums: bool,
@@ -29,16 +74,16 @@ pub struct DownloadOptions {
 
 /// Download every file of `installer` into `dir`. Returns the verified file
 /// paths in the installer's own order (the first is the one to run/extract).
-/// `received` is incremented as bytes arrive, for progress reporting.
+/// `progress` is updated as bytes arrive and exact sizes are learned.
 pub async fn download_installer(
     api: &Arc<GogClient>,
     installer: &Installer,
     dir: &Path,
     opts: &DownloadOptions,
     cancel: &CancellationToken,
-    received: &Arc<AtomicU64>,
+    progress: &Arc<Progress>,
 ) -> Result<Vec<PathBuf>> {
-    download_files(api, &installer.files, dir, opts, cancel, received).await
+    download_files(api, &installer.files, dir, opts, cancel, progress).await
 }
 
 /// Download `files` into `dir`, as [`download_installer`] does. Each file's
@@ -49,7 +94,7 @@ pub async fn download_files(
     dir: &Path,
     opts: &DownloadOptions,
     cancel: &CancellationToken,
-    received: &Arc<AtomicU64>,
+    progress: &Arc<Progress>,
 ) -> Result<Vec<PathBuf>> {
     fsutil::create_private_dir(dir)?;
     let limit = Arc::new(tokio::sync::Semaphore::new(opts.parallel_files.max(1)));
@@ -57,17 +102,17 @@ pub async fn download_files(
         .iter()
         .cloned()
         .map(|file| {
-            let (api, dir, cancel, received, limit) = (
+            let (api, dir, cancel, progress, limit) = (
                 Arc::clone(api),
                 dir.to_path_buf(),
                 cancel.clone(),
-                Arc::clone(received),
+                Arc::clone(progress),
                 Arc::clone(&limit),
             );
             let require = opts.require_checksums;
             tokio::spawn(async move {
                 let _permit = limit.acquire_owned().await.map_err(|_| Error::Cancelled)?;
-                download_one_with_retry(&api, &file, &dir, require, &cancel, &received).await
+                download_one_with_retry(&api, &file, &dir, require, &cancel, &progress).await
             })
         })
         .collect();
@@ -97,7 +142,7 @@ async fn download_one_with_retry(
     dir: &Path,
     require_checksums: bool,
     cancel: &CancellationToken,
-    received: &Arc<AtomicU64>,
+    progress: &Progress,
 ) -> Result<PathBuf> {
     let file_key =
         fsutil::safe_file_name(&file.id).ok_or_else(|| Error::UnsafePath(file.id.clone()))?;
@@ -113,17 +158,22 @@ async fn download_one_with_retry(
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && meta.is_file()
         {
-            received.fetch_add(meta.len(), Ordering::Relaxed);
+            progress.correct(file.size, meta.len());
+            progress.received.fetch_add(meta.len(), Ordering::Relaxed);
             return Ok(path);
         }
     }
 
     let mut attempt = 0;
+    // Whether this file's exact size is in the total yet (once per file,
+    // not per attempt).
+    let sized = AtomicBool::new(false);
     loop {
         attempt += 1;
         let tally = Tally {
-            global: received,
+            progress,
             mine: AtomicU64::new(0),
+            sized: &sized,
         };
         match download_one(api, file, &file_key, dir, require_checksums, cancel, &tally).await {
             Ok(path) => {
@@ -155,17 +205,26 @@ async fn download_one_with_retry(
 
 /// Bytes counted by one download attempt, mirrored into the job-wide total.
 struct Tally<'a> {
-    global: &'a AtomicU64,
+    progress: &'a Progress,
     mine: AtomicU64,
+    /// Whether the file's exact size is in the job's total yet.
+    sized: &'a AtomicBool,
 }
 
 impl Tally<'_> {
     fn add(&self, n: u64) {
         self.mine.fetch_add(n, Ordering::Relaxed);
-        self.global.fetch_add(n, Ordering::Relaxed);
+        self.progress.received.fetch_add(n, Ordering::Relaxed);
+    }
+    /// Put the file's exact size in the job's total, once.
+    fn exact_size(&self, estimate: u64, exact: u64) {
+        if !self.sized.swap(true, Ordering::Relaxed) {
+            self.progress.correct(estimate, exact);
+        }
     }
     fn rollback(&self) {
-        self.global
+        self.progress
+            .received
             .fetch_sub(self.mine.swap(0, Ordering::Relaxed), Ordering::Relaxed);
     }
 }
@@ -228,6 +287,9 @@ async fn download_one(
             resp.content_length().filter(|&n| n > 0)
         }
     });
+    if let Some(exact) = exact_size {
+        received.exact_size(file.size, exact);
+    }
 
     // The real file name is the last path segment of the final CDN URL.
     let final_name = resp
@@ -337,6 +399,28 @@ fn content_range_total(h: &reqwest::header::HeaderMap) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_total_follows_exact_sizes() {
+        let f = |id: &str, size: u64| InstallerFile {
+            id: id.into(),
+            size,
+            downlink: String::new(),
+        };
+        // Two files GOG rounds to 2 MiB and 1 MiB.
+        let p = Progress::new(&[f("a", 2 << 20), f("b", 1 << 20)], 0);
+        assert_eq!(p.total(), 3 << 20);
+        p.correct(2 << 20, (2 << 20) - 1000);
+        p.correct(1 << 20, (1 << 20) + 10);
+        assert_eq!(p.total(), (3 << 20) - 990);
+        // Never below what arrived.
+        p.received.store(4 << 20, Ordering::Relaxed);
+        assert_eq!(p.total(), 4 << 20);
+        // No per-file sizes: the fallback stands, uncorrected.
+        let p = Progress::new(&[f("a", 0)], 500);
+        p.correct(0, 700);
+        assert_eq!(p.total(), 500);
+    }
 
     #[test]
     fn content_range_parsing() {

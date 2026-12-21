@@ -98,8 +98,8 @@ available (the Flatpak includes it): their menus don't draw under Wine
 ([Wine bug 59782](https://bugs.winehq.org/show_bug.cgi?id=59782)). GOG's Wine
 launch options stay in the Play menu.
 
-Not yet: GOG's patch files (updates use full installers), DLC management,
-macOS installers.
+Not yet: GOG's patch files (updates use full installers), DLC management.
+Goggles is a Linux client; macOS games aren't supported.
 
 ## How Goggles is made
 

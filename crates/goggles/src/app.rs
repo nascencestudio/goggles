@@ -2628,7 +2628,7 @@ impl GogglesApp {
                     ui.end_row();
 
                     ui.label("Games at once")
-                        .on_hover_text("Takes effect after restart");
+                        .on_hover_text("How many games download and install at the same time");
                     let mut pg = st.parallel_games;
                     ui.add(egui::Slider::new(&mut pg, 1..=4));
                     if pg != st.parallel_games {
@@ -3454,6 +3454,8 @@ fn game_card(
         LayoutJob::simple_singleline(g.title.clone(), FontId::proportional(16.0), TEXT);
     job_text.wrap = TextWrapping::truncate_at_width((plat_x - 12.0 - x).max(10.0));
     let title = painter.layout_job(job_text);
+    // The full title only when it didn't fit.
+    let cut = title.elided;
     painter.galley(egui::pos2(x, row_y - title.size().y / 2.0), title, TEXT);
 
     let resp = if hovered {
@@ -3461,7 +3463,11 @@ fn game_card(
     } else {
         resp
     };
-    resp.on_hover_text_at_pointer(&g.title)
+    if cut {
+        resp.on_hover_text_at_pointer(&g.title)
+    } else {
+        resp
+    }
 }
 
 /// A price, with its sale badge: "-50%  $7.49".
@@ -3563,6 +3569,11 @@ fn wish_card(
         LayoutJob::simple_singleline(it.title.clone(), FontId::proportional(16.0), TEXT);
     title.wrap = TextWrapping::truncate_at_width(w - 24.0);
     let title = painter.layout_job(title);
+    // The tooltip carries what the card can't: a cut-off title, the old price.
+    let mut tip = Vec::new();
+    if title.elided {
+        tip.push(it.title.clone());
+    }
     painter.galley(egui::pos2(x, line1 - title.size().y / 2.0), title, TEXT);
 
     // Line 2: platforms left, price right.
@@ -3583,7 +3594,6 @@ fn wish_card(
     let plat = painter.layout_job(plat);
     painter.galley(egui::pos2(x, line2 - plat.size().y / 2.0), plat, TEXT_DIM);
 
-    let mut tip = it.title.clone();
     if let Some(p) = &it.price {
         let now = if p.free {
             "Free".to_string()
@@ -3604,13 +3614,17 @@ fn wish_card(
             let r = Rect::from_min_size(egui::pos2(right, line2 - size.y / 2.0), size);
             painter.rect_filled(r, 4, SALE);
             painter.galley(r.center() - badge.size() / 2.0, badge, Color32::WHITE);
-            tip.push_str(&format!("\n{} (was {})", p.now, p.base));
+            tip.push(format!("{} (was {})", p.now, p.base));
         }
     }
     let heart = heart.on_hover_text("Remove from wishlist");
     let resp = if resp.hovered() {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text_at_pointer(tip)
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if tip.is_empty() {
+            resp
+        } else {
+            resp.on_hover_text_at_pointer(tip.join("\n"))
+        }
     } else {
         resp
     };

@@ -85,7 +85,6 @@ Housekeeping:
 - [ ] DLC management (waiting: no owned game has DLC to test with; plan is to reuse the update merge to lay DLC installers over the game folder)
 - [x] Extras/goodies downloads: Extras section in the details panel; saved as GOG ships them under `<install folder>/Extras/<game>/`. User to test.
 - [x] Cloud saves (Windows games: automatic sync around play, per-game switch, conflict prompt, backups of replaced saves)
-- [ ] macOS installers
 - [x] Wishlist (2026-12-20): "Wishlist" tab with covers, platforms and prices (sale badges) in
       the account's country; click opens a side panel (genres, platforms, price, developer,
       year, description, "View on GOG", wishlist toggle), the heart removes it; "Find games on
@@ -99,7 +98,8 @@ Housekeeping:
       start expansions directly, e.g. Diablo / Hellfire)
 - [x] Game folder missing (drive not mounted): grey dot, warning, "Remove from library";
       installs refuse a missing non-default install folder instead of creating it
-- [ ] Remember the last-used launch task per game?
+- [x] Remember the last-used launch task per game? Decided 2026-12-20: no, Play always starts
+      the game's main entry (the menu next to it starts the others). May revisit
 - [x] GOG install scripts (`goggame-<id>.script`): `setRegistry` actions imported into the
       Wine prefix before launch (once per script version; HKCU/HKLM `Software\` only, HKLM
       mirrored to Wow6432Node). Fixes Diablo's "insert the CD" (DiabloInstall/DiabloCD)
@@ -148,7 +148,9 @@ Housekeeping:
 - [x] Proton first-launch download shown in the details panel (umu log lines)
 - [x] Games that close within 10 s of starting: toast + reason (missing library / exit code)
       + "Open log" button
-- [ ] "Games at once" setting needs a restart (semaphore size is fixed at startup)
-- [ ] Card hover tooltip shows the title even when it isn't truncated
-- [ ] Download progress can read slightly past 100% (GOG's API rounds sizes to whole MiB)
+- [x] "Games at once" applies at once (2026-12-20): raising adds slots; lowering takes free
+      slots now and busy ones as their games finish
+- [x] Card hover tooltip only when the title is cut off (wishlist cards: also the old price)
+- [x] Download progress can't pass 100%: the total is corrected with each file's exact size
+      (checksum file or CDN) and never shown below the bytes received
  
