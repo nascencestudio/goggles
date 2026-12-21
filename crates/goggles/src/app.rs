@@ -21,7 +21,9 @@ use goggles_core::{
     auth, launch,
 };
 
+use goggles_core::api::WorksOn;
 use goggles_core::proton::{self, CancellationToken, GeRelease, ProtonBuild, ProtonChoice};
+use goggles_core::store::{StoreDetails, StoreItem};
 
 use crate::clipboard_watch;
 use crate::icons as ic;
@@ -65,6 +67,12 @@ enum Msg {
     Extra(ExtraProgress),
     Cloud(u64, CloudEvent),
     CloudInfo(u64, Result<Option<CloudInfo>, String>),
+    Wishlist(Result<Vec<StoreItem>, String>),
+    /// A wishlist change: the game (when added), on or off, the new IDs.
+    Wishlisted(u64, Option<StoreItem>, bool, Result<Vec<u64>, String>),
+    /// Catalog search results for a query.
+    StoreSearch(String, Result<Vec<StoreItem>, String>),
+    StoreDetails(u64, Result<StoreDetails, String>),
 }
 
 struct UiEvents {
@@ -143,6 +151,16 @@ enum Action {
     ToggleDownloads,
     Patch(SettingsPatch),
     ChooseRoot,
+    LoadWishlist,
+    /// Open a store game's side panel.
+    SelectStore(StoreItem),
+    CloseStore,
+    /// Put a game on the wishlist or take it off.
+    Wishlist(u64, bool),
+    SearchStore,
+    ClearStoreSearch,
+    /// Open a gog.com page (already checked to be one by the core).
+    OpenStorePage(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -151,6 +169,7 @@ enum Filter {
     Installed,
     Linux,
     Windows,
+    Wishlist,
 }
 
 enum Cover {
@@ -205,6 +224,14 @@ struct Conflict {
     id: u64,
     files: Vec<String>,
     launch: Option<Option<usize>>,
+}
+
+/// Something fetched from the store when first wanted.
+enum Fetch<T> {
+    NotLoaded,
+    Loading,
+    Ready(T),
+    Failed(String),
 }
 
 /// GE-Proton releases, fetched from GitHub only when asked for.
@@ -272,6 +299,18 @@ pub struct GogglesApp {
     extra_jobs: HashMap<(u64, u64), (u64, u64)>,
     cloud: HashMap<u64, CloudUi>,
     conflict: Option<Conflict>,
+    wishlist: Fetch<Vec<StoreItem>>,
+    /// What's on the wishlist, as GOG last said.
+    wish_ids: HashSet<u64>,
+    /// Wishlist changes in flight.
+    wish_busy: HashSet<u64>,
+    store_query: String,
+    /// The last catalog search: query and results.
+    store_hits: Fetch<(String, Vec<StoreItem>)>,
+    /// The store game in the side panel (kept whole, so it stays open
+    /// after it's taken off the wishlist).
+    store_selected: Option<StoreItem>,
+    store_details: HashMap<u64, Fetch<StoreDetails>>,
     login: Login,
     toasts: Vec<Toast>,
     actions: Vec<Action>,
@@ -330,6 +369,13 @@ impl GogglesApp {
             extra_jobs: HashMap::new(),
             cloud: HashMap::new(),
             conflict: None,
+            wishlist: Fetch::NotLoaded,
+            wish_ids: HashSet::new(),
+            wish_busy: HashSet::new(),
+            store_query: String::new(),
+            store_hits: Fetch::NotLoaded,
+            store_selected: None,
+            store_details: HashMap::new(),
             login: Login::Idle,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -388,6 +434,15 @@ impl GogglesApp {
         }
         self.refreshing = true;
         self.spawn(|core| async move { Msg::Library(core.refresh_library().await.map_err(s)) });
+    }
+
+    fn load_wishlist(&mut self) {
+        if self.account.is_none() || matches!(self.wishlist, Fetch::Loading) {
+            return;
+        }
+        self.wishlist = Fetch::Loading;
+        let country = self.account.as_ref().and_then(|a| a.country.clone());
+        self.spawn(|core| async move { Msg::Wishlist(core.wishlist(country).await.map_err(s)) });
     }
 
     /// When the window gets focus back (say, from buying something in the
@@ -491,6 +546,52 @@ impl GogglesApp {
                             });
                         }
                         Err(e) => self.toast(format!("Couldn't refresh library: {e}"), true),
+                    }
+                }
+                Msg::Wishlist(r) => {
+                    self.wishlist = match r {
+                        Ok(items) => {
+                            self.wish_ids = items.iter().map(|i| i.id).collect();
+                            Fetch::Ready(items)
+                        }
+                        Err(e) => Fetch::Failed(e),
+                    };
+                }
+                Msg::Wishlisted(id, item, on, r) => {
+                    self.wish_busy.remove(&id);
+                    match r {
+                        Ok(ids) => {
+                            self.wish_ids = ids.into_iter().collect();
+                            if let Fetch::Ready(items) = &mut self.wishlist {
+                                items.retain(|i| self.wish_ids.contains(&i.id));
+                                if let Some(item) = item
+                                    && !items.iter().any(|i| i.id == id)
+                                {
+                                    items.push(item);
+                                    items.sort_by_cached_key(|i| i.title.to_lowercase());
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let what = if on { "add to" } else { "remove from" };
+                            self.toast(format!("Couldn't {what} the wishlist: {e}"), true);
+                        }
+                    }
+                }
+                Msg::StoreDetails(id, r) => {
+                    let st = match r {
+                        Ok(d) => Fetch::Ready(d),
+                        Err(e) => Fetch::Failed(e),
+                    };
+                    self.store_details.insert(id, st);
+                }
+                Msg::StoreSearch(q, r) => {
+                    // Only the latest search counts.
+                    if matches!(self.store_hits, Fetch::Loading) {
+                        self.store_hits = match r {
+                            Ok(hits) => Fetch::Ready((q, hits)),
+                            Err(e) => Fetch::Failed(e),
+                        };
                     }
                 }
                 Msg::GeReleases(r) => {
@@ -858,7 +959,67 @@ impl GogglesApp {
                     let log = self.core.log_file(id);
                     open_external(log.as_os_str(), &mut self.toasts);
                 }
-                Action::Refresh => self.refresh(),
+                Action::Refresh => {
+                    self.refresh();
+                    if self.filter == Filter::Wishlist {
+                        self.load_wishlist();
+                    }
+                }
+                Action::LoadWishlist => self.load_wishlist(),
+                Action::SelectStore(item) => {
+                    let id = item.id;
+                    self.store_selected = Some(item);
+                    if !matches!(
+                        self.store_details.get(&id),
+                        Some(Fetch::Ready(_) | Fetch::Loading)
+                    ) {
+                        self.store_details.insert(id, Fetch::Loading);
+                        self.spawn(move |core| async move {
+                            Msg::StoreDetails(id, core.store_details(id).await.map_err(s))
+                        });
+                    }
+                }
+                Action::CloseStore => self.store_selected = None,
+                Action::Wishlist(id, on) => {
+                    if self.wish_busy.insert(id) {
+                        let hits = match &self.store_hits {
+                            Fetch::Ready((_, hits)) => hits.as_slice(),
+                            _ => &[],
+                        };
+                        let item = on
+                            .then(|| {
+                                hits.iter()
+                                    .chain(self.store_selected.iter())
+                                    .find(|h| h.id == id)
+                                    .cloned()
+                            })
+                            .flatten();
+                        self.spawn(move |core| async move {
+                            Msg::Wishlisted(
+                                id,
+                                item,
+                                on,
+                                core.set_wishlisted(id, on).await.map_err(s),
+                            )
+                        });
+                    }
+                }
+                Action::SearchStore => {
+                    let q = self.store_query.trim().to_string();
+                    if !q.is_empty() && !matches!(self.store_hits, Fetch::Loading) {
+                        self.store_hits = Fetch::Loading;
+                        let country = self.account.as_ref().and_then(|a| a.country.clone());
+                        self.spawn(move |core| async move {
+                            let r = core.store_search(q.clone(), country).await.map_err(s);
+                            Msg::StoreSearch(q, r)
+                        });
+                    }
+                }
+                Action::ClearStoreSearch => {
+                    self.store_query.clear();
+                    self.store_hits = Fetch::NotLoaded;
+                }
+                Action::OpenStorePage(url) => open_external(url.as_ref(), &mut self.toasts),
                 Action::Login => self.start_login(),
                 Action::LoginBrowser => self.login_in_browser(),
                 Action::LoginPaste => {
@@ -876,6 +1037,9 @@ impl GogglesApp {
                         }
                     });
                     self.account = None;
+                    self.wishlist = Fetch::NotLoaded;
+                    self.wish_ids.clear();
+                    self.store_selected = None;
                     self.details.clear();
                     self.show_settings = false;
                     self.selected = None;
@@ -1018,7 +1182,11 @@ impl GogglesApp {
                         .id(egui::Id::unique("search"))
                         .hint_text(ic::styled(
                             ic::SEARCH,
-                            "Search library",
+                            if self.filter == Filter::Wishlist {
+                                "Search wishlist"
+                            } else {
+                                "Search library"
+                            },
                             ic::BODY,
                             TEXT_FAINT,
                         ))
@@ -1038,6 +1206,10 @@ impl GogglesApp {
                         (Filter::Installed, ic::label(ic::CHECK_CIRCLE, "Installed")),
                         (Filter::Linux, ic::label(ic::LINUX, "Linux")),
                         (Filter::Windows, ic::label(ic::WINDOWS, "Windows")),
+                        (
+                            Filter::Wishlist,
+                            ic::styled(ic::HEART, "Wishlist", ic::BODY, TEXT),
+                        ),
                     ] {
                         ui.selectable_value(&mut self.filter, f, label);
                     }
@@ -1151,6 +1323,7 @@ impl GogglesApp {
                         Filter::Installed => g.installed.is_some(),
                         Filter::Linux => g.platforms.linux,
                         Filter::Windows => g.platforms.windows,
+                        Filter::Wishlist => false,
                     }
             })
             .collect()
@@ -1291,6 +1464,442 @@ impl GogglesApp {
                 self.actions.push(Action::Login);
             }
         });
+    }
+
+    // ---- wishlist -------------------------------------------------------
+
+    fn wishlist_view(&mut self, ui: &mut egui::Ui) {
+        if self.account.is_none() {
+            ui.add_space(ui.available_height() * 0.25);
+            ui.vertical_centered(|ui| {
+                ui.label(ic::icon(ic::HEART).size(44.0).color(TEXT_FAINT));
+                ui.add_space(8.0);
+                ui.label(RichText::new("Sign in to see your wishlist.").color(TEXT_DIM));
+                ui.add_space(12.0);
+                if ui
+                    .add(accent_button(ic::SIGN_IN, "Sign in to GOG", ACCENT))
+                    .clicked()
+                {
+                    self.actions.push(Action::Login);
+                }
+            });
+            return;
+        }
+        if matches!(self.wishlist, Fetch::NotLoaded) {
+            self.actions.push(Action::LoadWishlist);
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                self.store_search(ui);
+                ui.add_space(18.0);
+                self.wishlist_grid(ui);
+            });
+    }
+
+    /// "Find games on GOG" and its results.
+    fn store_search(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.store_query)
+                    .hint_text(ic::styled(
+                        ic::SEARCH,
+                        "Find games on GOG to add",
+                        ic::BODY,
+                        TEXT_FAINT,
+                    ))
+                    .desired_width(320.0),
+            );
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let can = !self.store_query.trim().is_empty();
+            if ui.add_enabled(can, egui::Button::new("Search")).clicked() || (enter && can) {
+                self.actions.push(Action::SearchStore);
+            }
+            if !matches!(self.store_hits, Fetch::NotLoaded)
+                && ui.button(ic::label(ic::XMARK, "Clear")).clicked()
+            {
+                self.actions.push(Action::ClearStoreSearch);
+            }
+        });
+        let hits = match &self.store_hits {
+            Fetch::NotLoaded => return,
+            Fetch::Loading => {
+                ui.add_space(8.0);
+                ui.add(egui::Spinner::new());
+                return;
+            }
+            Fetch::Failed(e) => {
+                ui.add_space(8.0);
+                ui.colored_label(DANGER, format!("Couldn't search GOG: {e}"));
+                return;
+            }
+            Fetch::Ready((q, hits)) if hits.is_empty() => {
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("Nothing on GOG matches “{q}”.")).color(TEXT_DIM));
+                return;
+            }
+            Fetch::Ready((_, hits)) => hits.clone(),
+        };
+        ui.add_space(8.0);
+        egui::Frame::new()
+            .fill(PANEL)
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (n, h) in hits.iter().enumerate() {
+                    if n > 0 {
+                        ui.separator();
+                    }
+                    self.store_row(ui, h);
+                }
+            });
+    }
+
+    fn store_row(&mut self, ui: &mut egui::Ui, h: &StoreItem) {
+        ui.horizontal(|ui| {
+            ui.set_min_height(28.0);
+            if ui
+                .add(egui::Label::new(RichText::new(&h.title).size(15.0)).sense(Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Show details")
+                .clicked()
+            {
+                self.actions.push(Action::SelectStore(h.clone()));
+            }
+            for (glyph, name) in platforms_of(&h.platforms) {
+                ui.label(ic::icon(glyph).color(TEXT_DIM))
+                    .on_hover_text(name);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(url) = &h.url
+                    && ui
+                        .add(row_button(ic::trailing(
+                            "Store page",
+                            ic::EXTERNAL_LINK,
+                            TEXT,
+                        )))
+                        .clicked()
+                {
+                    self.actions.push(Action::OpenStorePage(url.clone()));
+                }
+                if self.index.contains_key(&h.id) {
+                    ui.label(ic::styled(
+                        ic::CHECK_CIRCLE,
+                        "In your library",
+                        ic::BODY,
+                        INSTALLED,
+                    ));
+                } else if self.wish_busy.contains(&h.id) {
+                    ui.add(egui::Spinner::new());
+                } else if self.wish_ids.contains(&h.id) {
+                    if ui
+                        .add(row_button(ic::styled(
+                            ic::HEART,
+                            "On wishlist",
+                            ic::BODY,
+                            WISH,
+                        )))
+                        .on_hover_text("Remove from wishlist")
+                        .clicked()
+                    {
+                        self.actions.push(Action::Wishlist(h.id, false));
+                    }
+                } else if ui
+                    .add(row_button(ic::styled(
+                        ic::HEART,
+                        "Add to wishlist",
+                        ic::BODY,
+                        TEXT,
+                    )))
+                    .clicked()
+                {
+                    self.actions.push(Action::Wishlist(h.id, true));
+                }
+                if let Some(p) = &h.price {
+                    price_label(ui, p);
+                }
+            });
+        });
+    }
+
+    fn wishlist_grid(&mut self, ui: &mut egui::Ui) {
+        let items = match &self.wishlist {
+            Fetch::NotLoaded | Fetch::Loading => {
+                ui.label(section_title("Wishlist"));
+                ui.add_space(8.0);
+                ui.add(egui::Spinner::new());
+                return;
+            }
+            Fetch::Failed(e) => {
+                ui.label(section_title("Wishlist"));
+                ui.add_space(8.0);
+                ui.colored_label(DANGER, format!("Couldn't load your wishlist: {e}"));
+                if ui.button(ic::label(ic::REFRESH, "Try again")).clicked() {
+                    self.actions.push(Action::LoadWishlist);
+                }
+                return;
+            }
+            Fetch::Ready(items) => items,
+        };
+        let q = self.query.trim().to_lowercase();
+        let visible: Vec<StoreItem> = items
+            .iter()
+            .filter(|i| q.is_empty() || i.title.to_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        let total = items.len();
+        let on_sale = items
+            .iter()
+            .filter(|i| i.price.as_ref().is_some_and(|p| p.discount.is_some()))
+            .count();
+        ui.horizontal(|ui| {
+            ui.label(section_title(&format!("Wishlist ({total})")));
+            if on_sale > 0 {
+                ui.label(RichText::new(format!("{on_sale} on sale")).color(SALE));
+            }
+        });
+        ui.add_space(8.0);
+        if total == 0 {
+            ui.label(
+                RichText::new("Your wishlist is empty. Find games above to add them.")
+                    .color(TEXT_DIM),
+            );
+            return;
+        }
+        if visible.is_empty() {
+            ui.label(RichText::new("No games match.").color(TEXT_DIM));
+            return;
+        }
+
+        let avail = ui.available_width() - 4.0;
+        let cols = (((avail + GAP) / (CARD_MIN_W + GAP)).floor() as usize).max(1);
+        let card_w = ((avail - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
+        let mut want_covers = Vec::new();
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        for row in visible.chunks(cols) {
+            ui.horizontal(|ui| {
+                for it in row {
+                    let cover = match self.covers.get_mut(&it.id) {
+                        Some(Cover::Ready(tex, used)) => {
+                            *used = self.frame_no;
+                            Some(&*tex)
+                        }
+                        _ => None,
+                    };
+                    let busy = self.wish_busy.contains(&it.id);
+                    let selected = self.store_selected.as_ref().is_some_and(|s| s.id == it.id);
+                    let (resp, heart, shown) = wish_card(ui, card_w, it, cover, busy, selected);
+                    if shown && it.has_cover && !self.covers.contains_key(&it.id) {
+                        want_covers.push(it.id);
+                    }
+                    if heart.clicked() && !busy {
+                        self.actions.push(Action::Wishlist(it.id, false));
+                    } else if resp.clicked() {
+                        self.actions.push(Action::SelectStore(it.clone()));
+                    }
+                }
+            });
+        }
+        for id in want_covers {
+            self.load_cover(id);
+        }
+    }
+
+    /// The side panel for a store game: what the library's shows, minus
+    /// what needs the game installed, with "View on GOG" in place of Play.
+    fn store_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(it) = self.store_selected.clone() else {
+            return;
+        };
+        let id = it.id;
+        if it.has_cover && !self.covers.contains_key(&id) {
+            self.load_cover(id);
+        }
+        egui::Panel::right("store-details")
+            .resizable(true)
+            .default_size(400.0)
+            .min_size(320.0)
+            .max_size(620.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button(ic::icon(ic::XMARK))
+                            .on_hover_text("Close (Esc)")
+                            .clicked()
+                        {
+                            self.actions.push(Action::CloseStore);
+                        }
+                    });
+                });
+                let w = ui.available_width();
+                let hero = Rect::from_min_size(ui.cursor().min, vec2(w, w * COVER_ASPECT));
+                ui.allocate_rect(hero, Sense::hover());
+                match self.covers.get_mut(&id) {
+                    Some(Cover::Ready(tex, used)) => {
+                        *used = self.frame_no;
+                        paint_texture(ui, tex, hero, 8);
+                    }
+                    _ => paint_placeholder(ui, hero, &it.title, 8),
+                }
+
+                ui.add_space(8.0);
+                ui.label(RichText::new(&it.title).size(20.0).strong());
+                let details = match self.store_details.get(&id) {
+                    Some(Fetch::Ready(d)) => Some(d.clone()),
+                    _ => None,
+                };
+                if let Some(d) = &details
+                    && !d.genres.is_empty()
+                {
+                    ui.label(
+                        RichText::new(d.genres.join(" · "))
+                            .color(TEXT_DIM)
+                            .size(13.0),
+                    );
+                }
+                let plats = platforms_of(&it.platforms);
+                if !plats.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        for (glyph, name) in plats {
+                            ui.label(ic::styled(glyph, name, 15.0, TEXT_DIM));
+                        }
+                    });
+                }
+                if let Some(p) = &it.price {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let now = if p.free {
+                            "Free".to_string()
+                        } else {
+                            p.now.clone()
+                        };
+                        ui.label(RichText::new(now).size(18.0).strong());
+                        if let Some(d) = p.discount {
+                            sale_badge(ui, d);
+                            ui.label(RichText::new(&p.base).strikethrough().color(TEXT_FAINT));
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    if let Some(url) = &it.url
+                        && ui
+                            .add(
+                                egui::Button::new(ic::trailing(
+                                    "View on GOG",
+                                    ic::EXTERNAL_LINK,
+                                    Color32::WHITE,
+                                ))
+                                .fill(GOG_PURPLE)
+                                .min_size(vec2(0.0, 34.0)),
+                            )
+                            .on_hover_text("Open its store page in your browser")
+                            .clicked()
+                    {
+                        self.actions.push(Action::OpenStorePage(url.clone()));
+                    }
+                    if self.index.contains_key(&id) {
+                        ui.label(ic::styled(
+                            ic::CHECK_CIRCLE,
+                            "In your library",
+                            ic::BODY,
+                            INSTALLED,
+                        ));
+                    } else if self.wish_busy.contains(&id) {
+                        ui.add(egui::Spinner::new());
+                    } else if self.wish_ids.contains(&id) {
+                        if ui
+                            .add(
+                                egui::Button::new(ic::styled(
+                                    ic::HEART,
+                                    "On wishlist",
+                                    ic::BODY,
+                                    WISH,
+                                ))
+                                .min_size(vec2(0.0, 34.0)),
+                            )
+                            .on_hover_text("Remove from wishlist")
+                            .clicked()
+                        {
+                            self.actions.push(Action::Wishlist(id, false));
+                        }
+                    } else if ui
+                        .add(
+                            egui::Button::new(ic::styled(
+                                ic::HEART,
+                                "Add to wishlist",
+                                ic::BODY,
+                                TEXT,
+                            ))
+                            .min_size(vec2(0.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::Wishlist(id, true));
+                    }
+                });
+
+                match self.store_details.get(&id) {
+                    Some(Fetch::Loading) => {
+                        ui.add_space(8.0);
+                        ui.add(egui::Spinner::new());
+                    }
+                    Some(Fetch::Failed(e)) => {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!("Couldn't load the details: {e}"))
+                                .color(TEXT_FAINT),
+                        );
+                    }
+                    _ => {}
+                }
+                let Some(d) = details else { return };
+                let mut credits = Vec::new();
+                if let Some(dev) = &d.developer {
+                    credits.push(("Developer", dev.clone()));
+                }
+                if let Some(publ) = d
+                    .publisher
+                    .as_ref()
+                    .filter(|p| Some(*p) != d.developer.as_ref())
+                {
+                    credits.push(("Publisher", publ.clone()));
+                }
+                if let Some(y) = &d.released {
+                    credits.push(("Released", y.clone()));
+                }
+                if !credits.is_empty() {
+                    ui.add_space(8.0);
+                    egui::Grid::new("store-credits")
+                        .num_columns(2)
+                        .spacing(vec2(12.0, 2.0))
+                        .show(ui, |ui| {
+                            for (k, v) in credits {
+                                ui.label(RichText::new(k).color(TEXT_FAINT).size(13.0));
+                                ui.label(RichText::new(v).color(TEXT_DIM).size(13.0));
+                                ui.end_row();
+                            }
+                        });
+                }
+                if !d.description.is_empty() {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(&d.description).color(TEXT_DIM));
+                        });
+                }
+            });
     }
 
     fn details_panel(&mut self, ui: &mut egui::Ui) {
@@ -2376,6 +2985,8 @@ impl GogglesApp {
             } else if ctx.memory(|m| m.has_focus(search_id)) {
                 self.query.clear();
                 ctx.memory_mut(|m| m.surrender_focus(search_id));
+            } else if self.filter == Filter::Wishlist {
+                self.store_selected = None;
             } else if self.selected.is_some() {
                 self.selected = None;
             }
@@ -2392,14 +3003,25 @@ impl eframe::App for GogglesApp {
         self.keyboard(&ctx);
 
         self.top_bar(ui);
-        self.details_panel(ui);
+        let wishlist = self.filter == Filter::Wishlist;
+        if wishlist {
+            self.store_panel(ui);
+        } else {
+            self.details_panel(ui);
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BG)
                     .inner_margin(egui::Margin::same(18)),
             )
-            .show(ui, |ui| self.grid(ui));
+            .show(ui, |ui| {
+                if wishlist {
+                    self.wishlist_view(ui);
+                } else {
+                    self.grid(ui);
+                }
+            });
 
         if self.show_downloads {
             self.downloads_window(&ctx);
@@ -2842,6 +3464,159 @@ fn game_card(
     resp.on_hover_text_at_pointer(&g.title)
 }
 
+/// A price, with its sale badge: "-50%  $7.49".
+fn price_label(ui: &mut egui::Ui, p: &goggles_core::store::Price) {
+    // Right-to-left layout: the price first, then the badge before it.
+    let text = if p.free {
+        "Free".to_string()
+    } else {
+        p.now.clone()
+    };
+    let r = ui.label(RichText::new(text).strong());
+    if let Some(d) = p.discount {
+        let r2 = sale_badge(ui, d);
+        let was = format!("Was {}", p.base);
+        r.on_hover_text(&was);
+        r2.on_hover_text(was);
+    }
+}
+
+fn sale_badge(ui: &mut egui::Ui, discount: u8) -> egui::Response {
+    egui::Frame::new()
+        .fill(SALE)
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(format!("-{discount}%"))
+                    .color(Color32::WHITE)
+                    .strong(),
+            )
+        })
+        .response
+}
+
+fn wish_card_size(w: f32) -> Vec2 {
+    vec2(w, 12.0 + (w - 12.0) * COVER_ASPECT + 70.0)
+}
+
+/// A wishlist game: cover, title, platforms and price. Returns the card,
+/// its heart (remove) button, and whether it was on screen.
+fn wish_card(
+    ui: &mut egui::Ui,
+    w: f32,
+    it: &StoreItem,
+    cover: Option<&TextureHandle>,
+    busy: bool,
+    selected: bool,
+) -> (egui::Response, egui::Response, bool) {
+    let (rect, resp) = ui.allocate_exact_size(wish_card_size(w), Sense::click());
+    let cover_rect = Rect::from_min_size(
+        rect.min + vec2(6.0, 6.0),
+        vec2(w - 12.0, (w - 12.0) * COVER_ASPECT),
+    );
+    let heart_rect =
+        Rect::from_center_size(cover_rect.right_top() + vec2(-20.0, 20.0), vec2(30.0, 30.0));
+    let heart = ui.interact(
+        heart_rect,
+        egui::Id::unique(("wish-heart", it.id)),
+        Sense::click(),
+    );
+    let shown = ui.is_rect_visible(rect);
+    if !shown {
+        return (resp, heart, false);
+    }
+    let hovered = resp.hovered() || heart.hovered();
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        10,
+        if hovered || selected {
+            CARD_HOVER
+        } else {
+            CARD
+        },
+    );
+    if selected {
+        painter.rect_stroke(rect, 10, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+    }
+    match cover {
+        Some(tex) => paint_texture(ui, tex, cover_rect, 7),
+        None => paint_placeholder(ui, cover_rect, &it.title, 7),
+    }
+    let painter = ui.painter();
+
+    // Heart: always shown, so the list reads as a wishlist at a glance.
+    let bg = if heart.hovered() { 200 } else { 140 };
+    painter.circle_filled(heart_rect.center(), 15.0, Color32::from_black_alpha(bg));
+    let glyph = painter.layout_no_wrap(
+        ic::HEART.into(),
+        FontId::new(15.0, ic::family()),
+        if busy { TEXT_FAINT } else { WISH },
+    );
+    painter.galley(heart_rect.center() - glyph.size() / 2.0, glyph, WISH);
+
+    // Line 1: title.
+    let x = rect.left() + 12.0;
+    let line1 = cover_rect.bottom() + 20.0;
+    let mut title =
+        LayoutJob::simple_singleline(it.title.clone(), FontId::proportional(16.0), TEXT);
+    title.wrap = TextWrapping::truncate_at_width(w - 24.0);
+    let title = painter.layout_job(title);
+    painter.galley(egui::pos2(x, line1 - title.size().y / 2.0), title, TEXT);
+
+    // Line 2: platforms left, price right.
+    let line2 = line1 + 28.0;
+    let mut plat = LayoutJob::default();
+    for (i, (glyph, _)) in platforms_of(&it.platforms).into_iter().enumerate() {
+        plat.append(
+            glyph,
+            if i == 0 { 0.0 } else { 10.0 },
+            egui::TextFormat {
+                font_id: FontId::new(15.0, ic::family()),
+                color: TEXT_DIM,
+                valign: Align::Center,
+                ..Default::default()
+            },
+        );
+    }
+    let plat = painter.layout_job(plat);
+    painter.galley(egui::pos2(x, line2 - plat.size().y / 2.0), plat, TEXT_DIM);
+
+    let mut tip = it.title.clone();
+    if let Some(p) = &it.price {
+        let now = if p.free {
+            "Free".to_string()
+        } else {
+            p.now.clone()
+        };
+        let price = painter.layout_no_wrap(now, FontId::proportional(15.0), TEXT);
+        let mut right = rect.right() - 12.0 - price.size().x;
+        painter.galley(egui::pos2(right, line2 - price.size().y / 2.0), price, TEXT);
+        if let Some(d) = p.discount {
+            let badge = painter.layout_no_wrap(
+                format!("-{d}%"),
+                FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+            let size = badge.size() + vec2(10.0, 4.0);
+            right -= 8.0 + size.x;
+            let r = Rect::from_min_size(egui::pos2(right, line2 - size.y / 2.0), size);
+            painter.rect_filled(r, 4, SALE);
+            painter.galley(r.center() - badge.size() / 2.0, badge, Color32::WHITE);
+            tip.push_str(&format!("\n{} (was {})", p.now, p.base));
+        }
+    }
+    let heart = heart.on_hover_text("Remove from wishlist");
+    let resp = if resp.hovered() {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text_at_pointer(tip)
+    } else {
+        resp
+    };
+    (resp, heart, true)
+}
+
 /// The Goggles mark: two lit lenses joined by a bridge. Drawn, not a font
 /// glyph, so it matches the app icon and stays crisp at any scale.
 fn brand_mark(ui: &mut egui::Ui) {
@@ -2961,14 +3736,18 @@ fn accent_button(glyph: &str, text: &str, color: Color32) -> egui::Button<'stati
 
 /// (icon, name) for each platform the game runs on.
 fn platforms(g: &GameView) -> Vec<(&'static str, &'static str)> {
+    platforms_of(&g.platforms)
+}
+
+fn platforms_of(w: &WorksOn) -> Vec<(&'static str, &'static str)> {
     let mut p = Vec::new();
-    if g.platforms.linux {
+    if w.linux {
         p.push((ic::LINUX, "Linux"));
     }
-    if g.platforms.windows {
+    if w.windows {
         p.push((ic::WINDOWS, "Windows"));
     }
-    if g.platforms.mac {
+    if w.mac {
         p.push((ic::APPLE, "macOS"));
     }
     p

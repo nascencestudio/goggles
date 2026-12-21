@@ -86,11 +86,13 @@ Housekeeping:
 - [x] Extras/goodies downloads: Extras section in the details panel; saved as GOG ships them under `<install folder>/Extras/<game>/`. User to test.
 - [x] Cloud saves (Windows games: automatic sync around play, per-game switch, conflict prompt, backups of replaced saves)
 - [ ] macOS installers
-- [ ] Wishlist: view it, add/remove games, open a game's store page. GOG's site has endpoints for it
-      on embed.gog.com, which Goggles already uses with the same sign-in (unofficial, from gogapidocs):
-      `GET /user/wishlist.json` → `{wishlist: {"<id>": true}, checksum}`; `/user/wishlist/add/<id>` and
-      `/user/wishlist/remove/<id>` (GET, return the new list). Titles and covers from api.gog.com/products.
-      Not checked against the live API yet. Prices would need GOG's catalog API, so maybe link to the store instead
+- [x] Wishlist (2026-12-20): "Wishlist" tab with covers, platforms and prices (sale badges) in
+      the account's country; click opens a side panel (genres, platforms, price, developer,
+      year, description, "View on GOG", wishlist toggle), the heart removes it; "Find games on
+      GOG" searches the public catalog to add games. Wishlist read/add/remove on embed.gog.com
+      (unofficial); titles/covers/prices/search are public, sent without the token. Public parts
+      checked live (`live_store_public`). User to test add/remove; `live_wishlist_read`
+      (signed in, read-only) checks the wishlist.json shape and account country
 
 ## Small polish
 - [x] Launch menu next to Play: every launchable task from the GOG manifest (skip launchers,

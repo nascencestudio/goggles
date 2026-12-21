@@ -24,6 +24,7 @@ pub mod install;
 pub mod launch;
 pub mod proton;
 pub mod sandbox;
+pub mod store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -331,6 +332,8 @@ pub struct Goggles {
     cloud_games: Mutex<HashMap<u64, Option<Arc<cloud::CloudGame>>>>,
     /// One sync at a time.
     cloud_lock: tokio::sync::Mutex<()>,
+    /// Cover bases of store games (wishlist, search), by ID.
+    store_covers: Mutex<HashMap<u64, String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -367,6 +370,7 @@ impl Goggles {
             extra_jobs: Mutex::new(HashMap::new()),
             cloud_games: Mutex::new(HashMap::new()),
             cloud_lock: tokio::sync::Mutex::new(()),
+            store_covers: Mutex::new(HashMap::new()),
             paths,
         }))
     }
@@ -510,8 +514,52 @@ impl Goggles {
                     .map(|g| g.image.clone())
                     .filter(|i| !i.is_empty())
             })
+            .or_else(|| lock(&self.store_covers).get(&id).cloned())
             .ok_or_else(|| Error::NotFound("cover".into()))?;
         self.covers.get(&image).await
+    }
+
+    // ---- store ---------------------------------------------------------
+
+    /// The wishlist, sorted by title, with prices in `country` if given.
+    /// A price lookup that fails leaves the prices out, not the list.
+    pub async fn wishlist(&self, country: Option<String>) -> Result<Vec<store::StoreItem>> {
+        let ids = store::wishlist_ids(&self.api).await?;
+        let (mut items, covers) = store::products(&self.api, &ids).await?;
+        lock(&self.store_covers).extend(covers);
+        if let Some(c) = country {
+            match store::prices(&self.api, &ids, &c).await {
+                Ok(mut prices) => {
+                    for it in &mut items {
+                        it.price = prices.remove(&it.id);
+                    }
+                }
+                Err(e) => tracing::warn!("couldn't get wishlist prices: {e}"),
+            }
+        }
+        items.sort_by_cached_key(|i| i.title.to_lowercase());
+        Ok(items)
+    }
+
+    /// Add a game to the wishlist or take it off; returns the IDs now on it.
+    pub async fn set_wishlisted(&self, id: u64, on: bool) -> Result<Vec<u64>> {
+        store::set_wishlisted(&self.api, id, on).await
+    }
+
+    /// A store game's description and credits. Public: no sign-in needed.
+    pub async fn store_details(&self, id: u64) -> Result<store::StoreDetails> {
+        store::details(&self.api, id).await
+    }
+
+    /// Search GOG's catalog. Public: works signed out too.
+    pub async fn store_search(
+        &self,
+        query: String,
+        country: Option<String>,
+    ) -> Result<Vec<store::StoreItem>> {
+        let (items, covers) = store::search(&self.api, &query, country.as_deref()).await?;
+        lock(&self.store_covers).extend(covers);
+        Ok(items)
     }
 
     /// A game's details from GOG. Signed out, or if GOG can't be reached, an

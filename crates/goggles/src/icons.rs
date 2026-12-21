@@ -12,6 +12,7 @@ pub const EXTERNAL_LINK: &str = "\u{f08e}";
 pub const FOLDER_OPEN: &str = "\u{f07c}";
 pub const GAMEPAD: &str = "\u{f11b}";
 pub const GEAR: &str = "\u{f013}";
+pub const HEART: &str = "\u{f004}";
 pub const PLAY: &str = "\u{f04b}";
 pub const REFRESH: &str = "\u{f021}";
 pub const SEARCH: &str = "\u{f002}";

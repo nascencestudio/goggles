@@ -24,6 +24,8 @@ pub struct Account {
     /// False if the OS credential store was unavailable and the login will
     /// not survive a restart.
     pub remembered: bool,
+    /// ISO country code GOG has for the account ("US"), for store prices.
+    pub country: Option<String>,
 }
 
 impl GogClient {
@@ -165,6 +167,8 @@ impl GogClient {
             username: String,
             #[serde(default, rename = "userId")]
             user_id: String,
+            #[serde(default)]
+            country: Option<String>,
         }
         let u: UserData = self
             .get_json(url("https://embed.gog.com/userData.json")?)
@@ -174,6 +178,7 @@ impl GogClient {
             user_id: u.user_id,
             username: u.username,
             remembered,
+            country: u.country.filter(|c| !c.is_empty()),
         })
     }
 

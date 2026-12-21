@@ -16,6 +16,10 @@ pub const RUNNING: Color32 = Color32::from_rgb(0x22, 0xd3, 0xee);
 pub const BUSY: Color32 = Color32::from_rgb(0xf5, 0xa5, 0x24);
 pub const DANGER: Color32 = Color32::from_rgb(0xef, 0x44, 0x44);
 pub const PLAY: Color32 = Color32::from_rgb(0x22, 0x9a, 0x55);
+/// Wishlist hearts.
+pub const WISH: Color32 = Color32::from_rgb(0xf4, 0x72, 0xb6);
+/// Sale badges.
+pub const SALE: Color32 = Color32::from_rgb(0x3f, 0x9f, 0x4a);
 
 pub fn apply(ctx: &egui::Context) {
     crate::icons::install(ctx);
