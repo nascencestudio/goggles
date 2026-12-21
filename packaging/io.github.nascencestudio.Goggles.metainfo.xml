@@ -71,6 +71,23 @@
   </branding>
 
   <releases>
+    <release version="0.2.0" date="2026-12-20">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>DLC: see what a game has, and install the DLC you own into it</li>
+          <li>Game updates: installed games can be updated to GOG's newer versions</li>
+          <li>Cloud saves for Windows games, synced before and after play</li>
+          <li>Extras: download a game's manuals, soundtracks and other goodies</li>
+          <li>Wishlist, with prices, sale badges and catalog search</li>
+          <li>Choose a Proton version per game, and download GE-Proton builds</li>
+          <li>ProtonDB ratings for games without a Linux version</li>
+          <li>A Store button, and a badge when something new was bought</li>
+        </ul>
+        <p>Fixed: older native Linux games that crashed at start with today's graphics drivers
+          (for example Victor Vran), and download progress that could pass 100%.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-19">
       <description>
         <p>First release.</p>

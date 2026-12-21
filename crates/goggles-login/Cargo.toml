@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-goggles-core = { version = "0.1.0", path = "../goggles-core" }
+goggles-core = { version = "0.2.0", path = "../goggles-core" }
 tao = "0.38"
 url = "2.5.9"
 wry = "0.58"
