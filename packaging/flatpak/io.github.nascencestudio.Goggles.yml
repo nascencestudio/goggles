@@ -273,6 +273,47 @@ modules:
         url: https://github.com/diasurgical/devilutionX/releases/download/1.5.5/devilutionx-src-fully-vendored.tar.xz
         sha256: f42379cdf098a351a2020d9e6de1840c76e09113c792f73c6df34dec26818b04
 
+  # Jazz² Resurrection: plays Jazz Jackrabbit 2 (The Secret Files, The
+  # Christmas Chronicles) from GOG's files, with gamepad support and without
+  # Wine. License: GPL-3.0. libopenmpt plays its music.
+  - name: libopenmpt
+    config-opts:
+      - --disable-static
+      - --disable-examples
+      - --disable-tests
+      - --disable-openmpt123
+      - --without-portaudio
+      - --without-portaudiocpp
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /share/doc
+      - '*.la'
+    sources:
+      - type: archive
+        url: https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.7.13+release.autotools.tar.gz
+        sha256: dcd7cde4f9c498eb496c4556e1c1b81353e2a74747e8270a42565117ea42e1f1
+
+  - name: jazz2
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DNCINE_BUILD_FLATPAK=ON
+      - -DNCINE_DOWNLOAD_DEPENDENCIES=OFF
+      - -DNCINE_PREFERRED_BACKEND=SDL2
+      - -DLIBOPENMPT_INCLUDE_DIR=/app/include/libopenmpt
+    post-install:
+      # Goggles starts it, so it doesn't belong in the app menu.
+      - rm -r /app/share/applications/dev.de4th.jazz2.desktop
+        /app/share/metainfo/dev.de4th.jazz2.metainfo.xml
+      - find /app/share/icons -name 'dev.de4th.jazz2*' -delete
+    sources:
+      - type: git
+        url: https://github.com/deathkiller/jazz2-native.git
+        tag: 3.9.0
+        commit: 81f315f1f62d1716c489df349e5ebfdc017603da
+
   # DOSBox Staging: plays GOG's DOS games in place of the DOSBox 0.74 they
   # bundle (SDL 1.2: garbled 'overlay' output, no reliable fullscreen, lag).
   # Goggles starts it with GOG's own .conf files plus its own settings, see

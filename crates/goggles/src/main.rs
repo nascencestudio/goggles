@@ -5,6 +5,7 @@ mod app;
 mod clipboard_watch;
 mod icons;
 mod theme;
+mod titlebar;
 mod tray;
 mod updater;
 mod wake;
@@ -76,6 +77,8 @@ fn open_window(app: &mut app::GogglesApp) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Goggles")
+            // See titlebar.rs.
+            .with_decorations(false)
             .with_app_id(goggles_core::APP_ID)
             .with_inner_size(size.unwrap_or(egui::vec2(1280.0, 820.0)))
             .with_maximized(maximized)

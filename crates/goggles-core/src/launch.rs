@@ -18,6 +18,16 @@ pub struct LaunchSpec {
     /// `program` is an engine Goggles ships or the system provides (not a
     /// file from the game folder), e.g. DevilutionX.
     pub engine: bool,
+    /// Set for the program on top of the usual environment.
+    pub env: Vec<(&'static str, std::ffi::OsString)>,
+}
+
+/// Where Goggles keeps its own files about a game: the game's folder is
+/// never written to.
+#[derive(Clone, Copy)]
+pub struct OwnFiles<'a> {
+    pub data_dir: &'a Path,
+    pub id: u64,
 }
 
 // ---- native engines for Windows games ----------------------------------
@@ -43,19 +53,100 @@ pub const NWJS_ORIGINAL: usize = ENGINE_TASK_BASE + 5;
 /// Windows-installed GOG DOS games: manifest task `i` in DOSBox Staging.
 const DOSBOX_WIN_BASE: usize = ENGINE_TASK_BASE + 1000;
 const DOSBOX_WIN_MAX: usize = 1000;
+/// Jazz Jackrabbit 2 (The Secret Files, The Christmas Chronicles).
+const JAZZ2: usize = ENGINE_TASK_BASE + 6;
 const _: () = assert!(
     ENGINE_TASK_BASE > 10_000,
     "must stay out of manifest index range"
 );
 
-/// The DevilutionX binary: next to Goggles' own (the Flatpak builds it into
+/// An engine's program: next to Goggles' own (the Flatpak builds them into
 /// /app/bin), else a system install on PATH.
-fn devilutionx() -> Option<PathBuf> {
+fn engine(name: &str) -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join("devilutionx")))
+        .and_then(|exe| exe.parent().map(|d| d.join(name)))
         .filter(|p| is_executable(p))
-        .or_else(|| which("devilutionx"))
+        .or_else(|| which(name))
+}
+
+fn devilutionx() -> Option<PathBuf> {
+    engine("devilutionx")
+}
+
+/// Jazz² Resurrection, an open-source engine for Jazz Jackrabbit 2 with
+/// gamepad support. Its own downloads come with two programs, one of them on
+/// SDL like the one in the Flatpak.
+fn jazz2() -> Option<PathBuf> {
+    engine("jazz2_sdl2").or_else(|| engine("jazz2"))
+}
+
+/// Start Jazz² Resurrection on the GOG data. It wants the original files in
+/// `Source` in its data folder; each game gets a data folder of its own,
+/// with a link there instead of a copy. What it converts from them (`Cache`)
+/// ends up next to the link.
+fn jazz2_spec(dir: &Path, own: OwnFiles<'_>) -> Result<LaunchSpec> {
+    match jazz2().filter(|_| is_jazz2(dir)) {
+        Some(program) => jazz2_with(program, dir, own, crate::gamepad::connected().as_ref()),
+        None => Err(Error::Launch(
+            "Jazz² Resurrection or the game's data files aren't available".into(),
+        )),
+    }
+}
+
+fn jazz2_with(
+    program: PathBuf,
+    dir: &Path,
+    own: OwnFiles<'_>,
+    pad: Option<&crate::gamepad::Pad>,
+) -> Result<LaunchSpec> {
+    let home = own.data_dir.join("jazz2").join(own.id.to_string());
+    // Builds differ in the folder's name, but all take this one if it has a
+    // cache.
+    let data = home.join("Jazz² Resurrection");
+    let cache = data.join("Cache");
+    // It starts in a small window until told otherwise; it remembers the
+    // choice (F11), so only the first time.
+    let first = !cache.exists();
+    crate::fsutil::create_private_dir(&cache)?;
+    let link = data.join("Source");
+    if std::fs::read_link(&link).ok().as_deref() != Some(dir) {
+        // Only ever a link; a real folder there makes this fail.
+        if link.is_symlink() {
+            std::fs::remove_file(&link)?;
+        }
+        std::os::unix::fs::symlink(dir, &link)?;
+    }
+    // Its list of pads doesn't have the IDs newer SDL versions report, and
+    // then every pad is taken for an Xbox one. So it's told about this one,
+    // numbered like the kernel does it, not like SDL's own drivers.
+    let mut env = vec![
+        ("XDG_DATA_HOME", home.into()),
+        ("SDL_JOYSTICK_HIDAPI", "0".into()),
+    ];
+    env.extend(
+        pad.and_then(|p| p.sdl_mapping())
+            .map(|m| ("SDL_GAMECONTROLLERCONFIG", m.into())),
+    );
+    Ok(LaunchSpec {
+        program,
+        args: if first {
+            vec!["/fullscreen".into()]
+        } else {
+            Vec::new()
+        },
+        cwd: dir.to_path_buf(),
+        windows: false,
+        engine: true,
+        env,
+    })
+}
+
+/// Jazz Jackrabbit 2's data is recognised by its animations.
+fn is_jazz2(dir: &Path) -> bool {
+    ["Anims.j2a", "AnimsSw.j2a"]
+        .iter()
+        .any(|f| find_file_ci(dir, f).is_some())
 }
 
 /// A regular file in `dir` named `name`, ignoring ASCII case (GOG's
@@ -74,6 +165,9 @@ fn find_file_ci(dir: &Path, name: &str) -> Option<PathBuf> {
 /// The DevilutionX tasks a game folder supports: Diablo needs DIABDAT.MPQ in
 /// the root, Hellfire also its archives in `hellfire/`.
 fn engine_tasks(dir: &Path, id: u64) -> Vec<(usize, &'static str)> {
+    if is_jazz2(dir) && jazz2().is_some() {
+        return vec![(JAZZ2, "Jazz² Resurrection")];
+    }
     engine_tasks_with(dir, id, || devilutionx().is_some())
 }
 
@@ -96,7 +190,10 @@ fn engine_tasks_with(
 /// `--data-dir` and also in its working directory, so Hellfire runs from
 /// `hellfire/` (where GOG keeps hellfire.mpq, hfmonk.mpq…) without copying
 /// or linking anything. Saves and settings stay in DevilutionX's own folder.
-fn engine_spec(dir: &Path, id: u64, task: usize) -> Result<LaunchSpec> {
+fn engine_spec(dir: &Path, id: u64, task: usize, own: OwnFiles<'_>) -> Result<LaunchSpec> {
+    if task == JAZZ2 {
+        return jazz2_spec(dir, own);
+    }
     if !engine_tasks(dir, id).iter().any(|(t, _)| *t == task) {
         return Err(Error::Launch(
             "DevilutionX or the game's data files aren't available".into(),
@@ -118,6 +215,7 @@ fn engine_spec(dir: &Path, id: u64, task: usize) -> Result<LaunchSpec> {
         cwd,
         windows: false,
         engine: true,
+        env: Vec::new(),
     })
 }
 
@@ -226,6 +324,7 @@ pub fn native_linux_spec(dir: &Path) -> Result<LaunchSpec> {
         cwd: dir.to_path_buf(),
         windows: false,
         engine: false,
+        env: Vec::new(),
     })
 }
 
@@ -307,13 +406,12 @@ pub fn linux_tasks(dir: &Path) -> Vec<PlayTaskInfo> {
 }
 
 /// A native Linux game: DOSBox Staging for GOG's DOS games (unless the
-/// original was picked), else GOG's `start.sh`. `settings_file` is where
-/// Goggles' DOSBox settings go; it's written here.
+/// original was picked), else GOG's `start.sh`.
 pub fn linux_spec(
     dir: &Path,
     task: Option<usize>,
     options: crate::GameOptions,
-    settings_file: &Path,
+    own: OwnFiles<'_>,
 ) -> Result<LaunchSpec> {
     if task == Some(NWJS_ORIGINAL) {
         return native_linux_spec(dir);
@@ -325,6 +423,7 @@ pub fn linux_spec(
             cwd: dir.join("game"),
             windows: false,
             engine: false,
+            env: Vec::new(),
         });
     }
     let staging = match task {
@@ -339,16 +438,52 @@ pub fn linux_spec(
         }
         return native_linux_spec(dir);
     };
-    let text = crate::dosbox::settings(&game, options.dos_picture, options.dos_cpu);
-    crate::fsutil::write_atomic(settings_file, text.as_bytes())?;
-    let args = crate::dosbox::args(&game, settings_file)
+    staging_spec(program, game, options, own)
+}
+
+/// GOG's DOS game in DOSBox Staging, with Goggles' settings (written here).
+fn staging_spec(
+    program: &Path,
+    game: crate::dosbox::GogDosbox,
+    options: crate::GameOptions,
+    own: OwnFiles<'_>,
+) -> Result<LaunchSpec> {
+    let dir = own.data_dir.join("dosbox");
+    crate::fsutil::create_private_dir(&dir)?;
+    let mapper = crate::gamepad::mapper_file(
+        program,
+        &dir,
+        own.id,
+        &crate::dosbox::programs(&game.confs),
+        options.dos_controller,
+        crate::gamepad::connected().as_ref(),
+    )
+    // A game without its gamepad beats no game.
+    .unwrap_or_else(|e| {
+        tracing::warn!("game {}: no gamepad layout: {e}", own.id);
+        None
+    });
+    let settings_file = dir.join(format!("{}.conf", own.id));
+    let text = crate::dosbox::settings(
+        &game,
+        options.dos_picture,
+        options.dos_cpu,
+        options.dos_controller,
+        mapper.as_deref(),
+    );
+    crate::fsutil::write_atomic(&settings_file, text.as_bytes())?;
+    let args = crate::dosbox::args(&game, &settings_file)
         .ok_or_else(|| Error::Launch("the game folder's path isn't valid UTF-8".into()))?;
+    // SDL's own drivers number buttons their own way; the layout goes by the
+    // kernel's.
+    let env = mapper.map(|_| ("SDL_JOYSTICK_HIDAPI", "0".into()));
     Ok(LaunchSpec {
         program: program.to_path_buf(),
         args,
         cwd: game.cwd,
         windows: false,
         engine: true,
+        env: env.into_iter().collect(),
     })
 }
 
@@ -519,21 +654,20 @@ fn split_windows_args(s: &str) -> Vec<String> {
 
 /// A play task from GOG's `goggame-<id>.info` manifest: `task` (an index
 /// from [`windows_tasks`]) or the primary one. Paths in the manifest are
-/// untrusted and confined to the game directory. `settings_file` is where
-/// Goggles' DOSBox settings go when the task runs in DOSBox Staging.
+/// untrusted and confined to the game directory.
 pub fn windows_spec(
     dir: &Path,
     id: u64,
     task: Option<usize>,
     options: crate::GameOptions,
-    settings_file: &Path,
+    own: OwnFiles<'_>,
 ) -> Result<LaunchSpec> {
     match task {
         Some(t) if t >= DOSBOX_WIN_BASE => {}
-        Some(t) if t >= ENGINE_TASK_BASE => return engine_spec(dir, id, t),
+        Some(t) if t >= ENGINE_TASK_BASE => return engine_spec(dir, id, t, own),
         None => {
             if let Some((t, _)) = engine_tasks(dir, id).first() {
-                return engine_spec(dir, id, *t);
+                return engine_spec(dir, id, *t, own);
             }
         }
         Some(_) => {}
@@ -561,17 +695,7 @@ pub fn windows_spec(
         && let Some(program) = crate::dosbox::staging()
         && let Some(game) = dosbox_game(dir, &resolved)
     {
-        let text = crate::dosbox::settings(&game, options.dos_picture, options.dos_cpu);
-        crate::fsutil::write_atomic(settings_file, text.as_bytes())?;
-        let args = crate::dosbox::args(&game, settings_file)
-            .ok_or_else(|| Error::Launch("the game folder's path isn't valid UTF-8".into()))?;
-        return Ok(LaunchSpec {
-            program: program.to_path_buf(),
-            args,
-            cwd: game.cwd,
-            windows: false,
-            engine: true,
-        });
+        return staging_spec(program, game, options, own);
     }
     if task.is_some_and(|t| t >= DOSBOX_WIN_BASE) {
         return Err(Error::Launch(
@@ -584,6 +708,7 @@ pub fn windows_spec(
         cwd: resolved.cwd,
         windows: true,
         engine: false,
+        env: Vec::new(),
     })
 }
 
@@ -809,7 +934,9 @@ pub fn command(
         }
         c
     };
-    cmd.args(&spec.args).current_dir(&spec.cwd);
+    cmd.args(&spec.args)
+        .current_dir(&spec.cwd)
+        .envs(spec.env.iter().map(|(k, v)| (k, v)));
     with_log(&mut cmd, log)?;
     Ok(cmd)
 }
@@ -837,6 +964,42 @@ pub fn regedit_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn own(data_dir: &Path) -> OwnFiles<'_> {
+        OwnFiles { data_dir, id: 5 }
+    }
+
+    #[test]
+    fn jazz2_gets_its_own_data_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (game, data) = (tmp.path().join("game"), tmp.path().join("data"));
+        std::fs::create_dir(&game).unwrap();
+        assert!(!is_jazz2(&game));
+        std::fs::write(game.join("ANIMS.J2A"), b"x").unwrap();
+        assert!(is_jazz2(&game));
+        let program = tmp.path().join("jazz2");
+        let spec = jazz2_with(program.clone(), &game, own(&data), None).unwrap();
+        assert_eq!((&spec.program, &spec.cwd), (&program, &game));
+        assert!(spec.engine);
+        let home = data.join("jazz2/5");
+        assert!(spec.env.contains(&("XDG_DATA_HOME", home.clone().into())));
+        assert!(home.join("Jazz² Resurrection/Cache").is_dir());
+        let link = home.join("Jazz² Resurrection/Source");
+        assert_eq!(std::fs::read_link(&link).unwrap(), game);
+
+        // The game moved: the link follows. A real folder is left alone.
+        let moved = tmp.path().join("moved");
+        std::fs::rename(&game, &moved).unwrap();
+        assert_eq!(spec.args, ["/fullscreen"]);
+        let spec = jazz2_with(program.clone(), &moved, own(&data), None).unwrap();
+        assert!(spec.args.is_empty());
+        assert_eq!(std::fs::read_link(&link).unwrap(), moved);
+        std::fs::remove_file(&link).unwrap();
+        std::fs::create_dir(&link).unwrap();
+        std::fs::write(link.join("keep"), b"x").unwrap();
+        assert!(jazz2_with(program, &moved, own(&data), None).is_err());
+        assert!(link.join("keep").exists());
+    }
 
     #[test]
     fn start_sh_binaries() {
@@ -872,7 +1035,7 @@ mod tests {
             tasks.iter().map(|t| t.index).collect::<Vec<_>>(),
             [NWJS_FIXED, NWJS_ORIGINAL]
         );
-        let none = Path::new("/nonexistent");
+        let none = own(Path::new("/nonexistent"));
         let spec = linux_spec(&d, None, crate::GameOptions::default(), none).unwrap();
         assert_eq!(spec.program, game.join("Cross Code"));
         assert_eq!(spec.args, ["--disable-gpu-compositing"]);
@@ -1008,14 +1171,7 @@ mod tests {
                 {"isPrimary":true,"type":"FileTask","path":"bin\\game.exe","arguments":"-windowed"}]}"#,
         )
         .unwrap();
-        let s = windows_spec(
-            dir,
-            42,
-            None,
-            crate::GameOptions::default(),
-            &dir.join("dosbox.conf"),
-        )
-        .unwrap();
+        let s = windows_spec(dir, 42, None, crate::GameOptions::default(), own(dir)).unwrap();
         assert_eq!(s.program, dir.join("bin/game.exe"));
         assert_eq!(s.args, vec!["-windowed"]);
 
@@ -1024,16 +1180,7 @@ mod tests {
             r#"{"playTasks":[{"isPrimary":true,"type":"FileTask","path":"..\\..\\evil.exe"}]}"#,
         )
         .unwrap();
-        assert!(
-            windows_spec(
-                dir,
-                42,
-                None,
-                crate::GameOptions::default(),
-                &dir.join("dosbox.conf")
-            )
-            .is_err()
-        );
+        assert!(windows_spec(dir, 42, None, crate::GameOptions::default(), own(dir)).is_err());
     }
 
     #[test]
@@ -1077,47 +1224,18 @@ mod tests {
             vec![(1, "Hellfire", true), (0, "Diablo", false)]
         );
         assert_eq!(
-            windows_spec(
-                dir,
-                7,
-                None,
-                crate::GameOptions::default(),
-                &dir.join("dosbox.conf")
-            )
-            .unwrap()
-            .program,
+            windows_spec(dir, 7, None, crate::GameOptions::default(), own(dir))
+                .unwrap()
+                .program,
             dir.join("hellfire/hellfire.exe")
         );
-        let s = windows_spec(
-            dir,
-            7,
-            Some(1),
-            crate::GameOptions::default(),
-            &dir.join("dosbox.conf"),
-        )
-        .unwrap();
+        let s = windows_spec(dir, 7, Some(1), crate::GameOptions::default(), own(dir)).unwrap();
         assert_eq!(s.program, dir.join("hellfire/hellfire.exe"));
         assert_eq!(s.cwd, dir.join("hellfire"));
         assert!(
-            windows_spec(
-                dir,
-                7,
-                Some(2),
-                crate::GameOptions::default(),
-                &dir.join("dosbox.conf")
-            )
-            .is_err(),
+            windows_spec(dir, 7, Some(2), crate::GameOptions::default(), own(dir)).is_err(),
             "documents can't be launched"
         );
-        assert!(
-            windows_spec(
-                dir,
-                7,
-                Some(9),
-                crate::GameOptions::default(),
-                &dir.join("dosbox.conf")
-            )
-            .is_err()
-        );
+        assert!(windows_spec(dir, 7, Some(9), crate::GameOptions::default(), own(dir)).is_err());
     }
 }

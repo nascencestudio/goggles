@@ -1,4 +1,4 @@
-//! Updating Goggles itself: the button in the top bar, what's new, progress
+//! Updating Goggles itself: the button in the title bar, what's new, progress
 //! and the restart. The work is in [`goggles_core::selfupdate`].
 
 use std::sync::Arc;
@@ -246,7 +246,7 @@ impl Updater {
         });
     }
 
-    /// The top bar's button, when there's something to say.
+    /// The title bar's button, when there's something to say.
     pub fn button(&self, ui: &mut egui::Ui) -> Option<Choice> {
         let update = self.update.as_ref()?;
         let (text, hint) = match &self.state {
@@ -264,7 +264,10 @@ impl Updater {
                 format!("Goggles {} is installed; restart to use it", update.version),
             ),
         };
-        let label = ic::styled(ic::CIRCLE_UP, &text, ic::BODY, egui::Color32::WHITE);
+        let label = ic::styled(ic::CIRCLE_UP, &text, 12.5, egui::Color32::WHITE);
+        // The title bar is lower than a normal button.
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
         ui.add(egui::Button::new(label).fill(ACCENT.gamma_multiply(0.85)))
             .on_hover_text(hint)
             .clicked()

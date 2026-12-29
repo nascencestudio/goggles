@@ -18,6 +18,7 @@ pub mod dosbox;
 pub mod download;
 pub mod error;
 pub mod fsutil;
+pub mod gamepad;
 pub mod gogscript;
 pub mod http;
 pub mod install;
@@ -204,6 +205,8 @@ pub struct GameOptions {
     pub dos_picture: dosbox::Picture,
     /// DOS games (DOSBox Staging): emulated CPU speed.
     pub dos_cpu: dosbox::CpuSpeed,
+    /// DOS games (DOSBox Staging): what a gamepad does.
+    pub dos_controller: gamepad::Controller,
     /// Windows games: sync GOG cloud saves before the game starts and
     /// after it quits.
     pub cloud_saves: bool,
@@ -216,6 +219,7 @@ impl Default for GameOptions {
             bundled_wrappers: true,
             dos_picture: dosbox::Picture::default(),
             dos_cpu: dosbox::CpuSpeed::default(),
+            dos_controller: gamepad::Controller::default(),
             cloud_saves: true,
         }
     }
@@ -1642,14 +1646,15 @@ impl Goggles {
                 record.path.display()
             )));
         }
-        let dosbox_dir = self.paths.data_dir.join("dosbox");
-        fsutil::create_private_dir(&dosbox_dir)?;
-        let dosbox_settings = dosbox_dir.join(format!("{id}.conf"));
+        let own = launch::OwnFiles {
+            data_dir: &self.paths.data_dir,
+            id,
+        };
         let spec = match record.os.as_str() {
-            "linux" => launch::linux_spec(&record.path, task, record.options, &dosbox_settings)?,
+            "linux" => launch::linux_spec(&record.path, task, record.options, own)?,
             _ => {
                 self.apply_support_data(&record.path, id);
-                launch::windows_spec(&record.path, id, task, record.options, &dosbox_settings)?
+                launch::windows_spec(&record.path, id, task, record.options, own)?
             }
         };
         // A game's own program must come from its folder. Engines (DevilutionX)

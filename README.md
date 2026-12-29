@@ -17,6 +17,7 @@ sudo pacman -S --needed webkit2gtk-4.1     # recommended: the sign-in window
 sudo pacman -S --needed innoextract        # optional: unpack Windows-only games
 sudo pacman -S --needed umu-launcher wine  # optional: play Windows games
 # optional: devilutionx (AUR), plays GOG's Diablo / Hellfire natively
+# optional: jazz2-bin (AUR), plays GOG's Jazz Jackrabbit 2 natively
 
 cargo build --release                      # target/release/{goggles,goggles-login}
 cargo run --release -p goggles             # build goggles-login first (above)
@@ -100,7 +101,13 @@ search), ProtonDB ratings for games without a Linux version, settings. GOG's Dia
 with [DevilutionX](https://github.com/diasurgical/devilutionX) when it's
 available (the Flatpak includes it): their menus don't draw under Wine
 ([Wine bug 59782](https://bugs.winehq.org/show_bug.cgi?id=59782)). GOG's Wine
-launch options stay in the Play menu.
+launch options stay in the Play menu. Jazz Jackrabbit 2 is played the same way
+with [Jazz² Resurrection](https://github.com/deathkiller/jazz2-native).
+
+Controllers: Linux games, Proton games and Jazz Jackrabbit 2 use them directly.
+In DOS games (with [DOSBox Staging](https://www.dosbox-staging.org), also in the
+Flatpak) a controller presses the game's keys; "Controller" in the game's options
+changes how.
 
 DLC can be added to installed games, and updates keep it in step.
 
@@ -139,8 +146,13 @@ game folder, and sign-in tokens live in the system keyring (see
 [Security model](#security-model)).
 
 If that's a dealbreaker for you, that's fair, and I'd rather you know up front.
-If you do use it, bug reports and especially security reviews are very
+If you do use it, bug reports, contributions, and especially security reviews are very
 welcome: please open an issue.
+
+Mostly, I just wanted something working consistently. I couldn't get other solutions
+to work well enough, or they were just clunky (IMHO). I just wanted something clean,
+fast, secure, and dedicated to GOG. It worked well enough (from my perspective) that 
+I thought I'd just post it up on GitHub if anyone else was interested.
 
 ## License
 
@@ -155,4 +167,6 @@ Ubuntu Font Licence).
 
 The Flatpak also includes programs under their own licenses: DevilutionX
 (Sustainable Use License, shipped as `share/licenses/.../devilutionx/LICENSE.md`;
-built without Discord or ZeroTier), innoextract (zlib), and umu-launcher (GPL-3.0).
+built without Discord or ZeroTier), DOSBox Staging (GPL-2.0-or-later), Jazz²
+Resurrection (GPL-3.0) with libopenmpt (BSD-3-Clause), innoextract (zlib), and
+umu-launcher (GPL-3.0).

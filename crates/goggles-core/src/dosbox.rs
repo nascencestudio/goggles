@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::gamepad::Controller;
 use serde::{Deserialize, Serialize};
 
 /// How DOS games are drawn.
@@ -221,8 +222,48 @@ fn gog_cycles(confs: &[PathBuf]) -> Option<String> {
     value
 }
 
-/// Goggles' own settings, loaded after GOG's files.
-pub fn settings(game: &GogDosbox, picture: Picture, cpu: CpuSpeed) -> String {
+/// The programs the game's `[autoexec]` commands start: names without
+/// folder and ending, in lower case.
+pub fn programs(confs: &[PathBuf]) -> Vec<String> {
+    let mut found = Vec::new();
+    for conf in confs {
+        let Ok(bytes) = std::fs::read(conf) else {
+            continue;
+        };
+        // Menus are drawn in a DOS code page, not UTF-8.
+        let text = String::from_utf8_lossy(&bytes);
+        let mut in_autoexec = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') && line.ends_with(']') {
+                in_autoexec = line.eq_ignore_ascii_case("[autoexec]");
+                continue;
+            }
+            let line = line.trim_start_matches('@').to_ascii_lowercase();
+            let line = line.strip_prefix("call ").unwrap_or(&line);
+            let Some(word) = line.split_whitespace().next().filter(|_| in_autoexec) else {
+                continue;
+            };
+            let name = word.rsplit(['\\', '/', ':']).next().unwrap_or(word);
+            let stem = match name.rsplit_once('.') {
+                Some((stem, "exe" | "com" | "bat")) => stem,
+                Some(_) => continue,
+                None => name,
+            };
+            found.push(stem.to_owned());
+        }
+    }
+    found
+}
+
+/// Goggles' own settings, loaded after GOG's files. `mapper`: the gamepad
+/// layout, if a gamepad presses keys.
+pub fn settings(
+    game: &GogDosbox,
+    picture: Picture,
+    cpu: CpuSpeed,
+    controller: Controller,
+    mapper: Option<&Path>,
+) -> String {
     let mut out =
         String::from("# Written by Goggles on every launch; loaded after GOG's own files.\n");
     // (real mode, protected mode)
@@ -250,6 +291,14 @@ pub fn settings(game: &GogDosbox, picture: Picture, cpu: CpuSpeed) -> String {
         Picture::Smooth => "bilinear",
     };
     out.push_str(&format!("[render]\nshader = {shader}\n"));
+    if let Some(m) = mapper {
+        out.push_str(&format!(
+            "[sdl]\nmapperfile = {}\n[joystick]\njoysticktype = hidden\n",
+            m.display()
+        ));
+    } else if controller == Controller::Joystick {
+        out.push_str("[joystick]\njoysticktype = auto\n");
+    }
     out
 }
 
@@ -274,6 +323,35 @@ pub fn args(game: &GogDosbox, settings_file: &Path) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_programs_and_writes_the_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conf = tmp.path().join("a.conf");
+        std::fs::write(
+            &conf,
+            b"[sdl]\nmapperfile=x.map\n[AutoExec]\r\n@echo off\r\nmount C \"..\"\r\nC:\r\n\
+              \xb0\xb1 menu\r\nCall Descent.BAT -x\r\nc:\\games\\WAR.EXE\r\nreadme.txt\r\n",
+        )
+        .unwrap();
+        let p = programs(&[tmp.path().join("none.conf"), conf.clone()]);
+        assert!(p.contains(&"descent".to_owned()) && p.contains(&"war".to_owned()));
+        assert!(
+            !p.iter()
+                .any(|p| p.contains("readme") || p.contains("mapper"))
+        );
+
+        let g = GogDosbox {
+            confs: vec![conf],
+            cwd: tmp.path().into(),
+        };
+        let get = |c, m| settings(&g, Picture::Sharp, CpuSpeed::Automatic, c, m);
+        let map = Path::new("/d/5.map");
+        let s = get(Controller::Automatic, Some(map));
+        assert!(s.contains("mapperfile = /d/5.map\n") && s.contains("joysticktype = hidden\n"));
+        assert!(get(Controller::Joystick, None).contains("joysticktype = auto\n"));
+        assert!(!get(Controller::Automatic, None).contains("joystick"));
+    }
 
     fn game_dir(script: &str) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
@@ -379,25 +457,49 @@ mod tests {
             confs: vec![conf.clone()],
             cwd: tmp.path().to_path_buf(),
         };
-        let s = settings(&g, Picture::Sharp, CpuSpeed::Automatic);
+        let s = settings(
+            &g,
+            Picture::Sharp,
+            CpuSpeed::Automatic,
+            Controller::Automatic,
+            None,
+        );
         assert!(
             s.contains("\ncycles =\ncpu_cycles = 20000\ncpu_cycles_protected = 20000\n")
                 && s.contains("shader = sharp"),
             "{s}"
         );
         std::fs::write(&conf, "[cpu]\ncycles=auto\n").unwrap();
-        let s = settings(&g, Picture::Sharp, CpuSpeed::Automatic);
+        let s = settings(
+            &g,
+            Picture::Sharp,
+            CpuSpeed::Automatic,
+            Controller::Automatic,
+            None,
+        );
         assert!(
             s.contains("\ncycles =\ncpu_cycles = 20000\ncpu_cycles_protected = 60000\n"),
             "{s}"
         );
         std::fs::write(&conf, "[CPU]\r\ncycles = fixed 8000\r\n").unwrap();
-        let s = settings(&g, Picture::Crt, CpuSpeed::Automatic);
+        let s = settings(
+            &g,
+            Picture::Crt,
+            CpuSpeed::Automatic,
+            Controller::Automatic,
+            None,
+        );
         assert!(
             !s.contains("cycles") && s.contains("shader = crt-auto"),
             "{s}"
         );
-        let s = settings(&g, Picture::Smooth, CpuSpeed::I386);
+        let s = settings(
+            &g,
+            Picture::Smooth,
+            CpuSpeed::I386,
+            Controller::Automatic,
+            None,
+        );
         assert!(
             s.contains("\ncycles =\ncpu_cycles = 6000\ncpu_cycles_protected = 6000\n"),
             "{s}"

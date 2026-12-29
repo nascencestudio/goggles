@@ -278,7 +278,6 @@ const SEARCH_W: f32 = 260.0;
 /// Measured widths of the top bar's parts.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct TopWidths {
-    brand: f32,
     tabs: f32,
     buttons: f32,
 }
@@ -286,7 +285,7 @@ struct TopWidths {
 impl TopWidths {
     /// What one row needs: the parts, the search box, and gaps.
     fn one_row(self) -> f32 {
-        self.brand + SEARCH_W + self.tabs + self.buttons + 40.0
+        SEARCH_W + self.tabs + self.buttons + 40.0
     }
 }
 
@@ -1459,11 +1458,6 @@ impl GogglesApp {
                 let mut widths = self.top_widths;
                 let stacked = widths.one_row() > ui.available_width();
                 ui.horizontal(|ui| {
-                    let left = ui.cursor().left();
-                    brand_mark(ui);
-                    ui.label(RichText::new("Goggles").strong().size(16.0));
-                    ui.add_space(12.0);
-                    widths.brand = ui.cursor().left() - left;
                     if !stacked {
                         self.search_box(ui, SEARCH_W);
                         ui.add_space(8.0);
@@ -1625,9 +1619,6 @@ impl GogglesApp {
         {
             self.watch_store();
             open_external(STORE_URL.as_ref(), &mut self.toasts);
-        }
-        if let Some(c) = self.updater.button(ui) {
-            self.actions.push(Action::Updater(c));
         }
     }
 
@@ -3025,7 +3016,10 @@ impl GogglesApp {
         let mut open = self.show_downloads;
         egui::Window::new("Downloads")
             .open(&mut open)
-            .anchor(Align2::RIGHT_TOP, vec2(-14.0, 60.0))
+            .anchor(
+                Align2::RIGHT_TOP,
+                vec2(-14.0, crate::titlebar::HEIGHT + 60.0),
+            )
             .resizable(false)
             .collapsible(false)
             .default_width(360.0)
@@ -3550,6 +3544,9 @@ impl GogglesApp {
 pub struct Window<'a>(pub &'a mut GogglesApp);
 
 impl eframe::App for Window<'_> {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::titlebar::release_pointer(ctx, input);
+    }
     /// Also runs while the window is minimized or covered.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.0.drain_messages();
@@ -3575,6 +3572,7 @@ impl GogglesApp {
         self.check_purchases_on_focus(&ctx);
         self.keyboard(&ctx);
 
+        crate::titlebar::reserve(ui);
         self.top_bar(ui);
         let wishlist = self.filter == Filter::Wishlist;
         if wishlist {
@@ -3609,6 +3607,11 @@ impl GogglesApp {
             self.actions.push(Action::Updater(c));
         }
         self.toasts(&ctx);
+        crate::titlebar::show(&ctx, |ui| {
+            if let Some(c) = self.updater.button(ui) {
+                self.actions.push(Action::Updater(c));
+            }
+        });
 
         self.apply_actions();
         self.evict_covers();
@@ -4263,7 +4266,7 @@ fn wish_card(
 
 /// The Goggles mark: two lit lenses joined by a bridge. Drawn, not a font
 /// glyph, so it matches the app icon and stays crisp at any scale.
-fn brand_mark(ui: &mut egui::Ui) {
+pub fn brand_mark(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::hover());
     let p = ui.painter();
     for cx in [rect.left() + 7.5, rect.right() - 7.5] {
@@ -4527,6 +4530,7 @@ fn proton_picker(
 /// DOSBox Staging choices for a DOS game: picture style and CPU speed.
 fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
     use goggles_core::dosbox::{CpuSpeed, Picture};
+    use goggles_core::gamepad::Controller;
     egui::Grid::new(("dos-opts", id)).num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
         ui.label("Picture");
         let name = |p: Picture| match p {
@@ -4561,6 +4565,23 @@ fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
             })
             .response
             .on_hover_text("Automatic uses GOG's setting, but a fixed 486 or Pentium speed where GOG says \"as fast as possible\" (that makes DOSBox lag and some games run too fast). Pick another if the game runs too fast or too slow.");
+        ui.end_row();
+
+        ui.label("Controller");
+        let name = |c: Controller| match c {
+            Controller::Automatic => "Automatic",
+            Controller::Keys => "Keyboard keys",
+            Controller::Joystick => "Joystick",
+        };
+        egui::ComboBox::from_id_salt(("dos-controller", id))
+            .selected_text(name(o.dos_controller))
+            .show_ui(ui, |ui| {
+                for c in [Controller::Automatic, Controller::Keys, Controller::Joystick] {
+                    ui.selectable_value(&mut o.dos_controller, c, name(c));
+                }
+            })
+            .response
+            .on_hover_text("Connect the controller before starting the game.\n\nAutomatic: the buttons press the right keys in games there's a ready layout for; in others the controller is a joystick. Keyboard keys: in every game. D-pad or left stick for the arrows, A Ctrl, B Alt, X Space, Y Shift, Start Enter, Back Esc, unless the game has its own layout. Joystick: for games with a joystick setting of their own.\n\nCtrl+F1 in the game changes the buttons.");
         ui.end_row();
     });
 }

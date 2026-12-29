@@ -187,17 +187,17 @@ Housekeeping:
       Proton); the "Download other Proton versions" link is now a button
 - [x] Side panels (game details, wishlist) scroll as a whole, not just the description (2026-12-29)
 - [x] Top bar: when it doesn't fit on one row, the tabs move to a second (2026-12-29)
-- [ ] Controllers (asked 2026-12-20; user has PS4 + Xbox One pads over Bluetooth). GOG clients
-      don't translate controllers (Steam Input is Steam's own); keep system-wide remapping (uinput)
-      out of Goggles. Two pieces, like DevilutionX / DOSBox Staging:
-  - [ ] Jazz² Resurrection (open-source JJ2 engine, native Linux, modern gamepad support) for the
-        user's Jazz Jackrabbit 2 (1597842603 Christmas Chronicles, 1351891846 Secret Files): engine
-        task like DevilutionX (build into the Flatpak; next to goggles, else PATH; GOG's Wine task
-        stays in the menu). Check which GOG data files it needs and its license
-  - [ ] DOSBox Staging controller mapping for DOS games, starting with the Jazz Jackrabbit
-        Collection (1808582759): check whether Jazz 1 supports the DOS joystick; if not, a per-game
-        mapper file binding pad buttons to its keys, written with Goggles' own DOSBox settings
-        (game folder untouched). Maybe a "Controller" option in the DOS game options
+- [ ] Controllers (asked 2026-12-20; user has PS4 + Xbox One pads over Bluetooth), for 0.3.0.
+      Written 2026-12-29 and tested with virtual pads (uinput: wired Xbox, PS4, Bluetooth Xbox);
+      system-wide remapping (uinput) stays out of Goggles
+  - [x] DOS games: `gamepad.rs` translates DOSBox Staging's ready layouts (made for a wired Xbox
+        pad) to the connected pad; "Controller" option: Automatic / Keyboard keys / Joystick
+  - [x] Jazz² Resurrection 3.9.0 for Jazz Jackrabbit 2 (1597842603, 1351891846): engine task, built
+        into the Flatpak; played with the shareware data. Its pad list never matches SDL 2.26+
+        IDs (they contain a checksum of the name), so Goggles passes it the pad's exact mapping
+  - [ ] User to test: Jazz 1 / Descent / a game without its own layout, and Jazz 2, with real pads
+- [x] Own title bar with version number and Update button (2026-12-29, `titlebar.rs`)
+- [ ] 0.3.0: PKGBUILD optdepends `jazz2-bin` (Jazz Jackrabbit 2)
 - [ ] `Execute` script actions (redistributables, `directplay.cmd` "as admin") are skipped
       on purpose; revisit only if a game needs one (e.g. DirectPlay for LAN multiplayer)
 - [x] Proton first-launch download shown in the details panel (umu log lines)
