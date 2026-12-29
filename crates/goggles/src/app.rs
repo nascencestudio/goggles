@@ -22,7 +22,9 @@ use goggles_core::{
 };
 
 use goggles_core::api::WorksOn;
-use goggles_core::proton::{self, CancellationToken, GeRelease, ProtonBuild, ProtonChoice};
+use goggles_core::proton::{
+    self, CancellationToken, GeRelease, LastRun, ProtonBuild, ProtonChoice,
+};
 use goggles_core::protondb::Rating;
 use goggles_core::store::{StoreDetails, StoreItem};
 
@@ -266,6 +268,24 @@ pub enum AfterClose {
     Tray,
 }
 
+/// The search box's width when the top bar is one row.
+const SEARCH_W: f32 = 260.0;
+
+/// Measured widths of the top bar's parts.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct TopWidths {
+    brand: f32,
+    tabs: f32,
+    buttons: f32,
+}
+
+impl TopWidths {
+    /// What one row needs: the parts, the search box, and gaps.
+    fn one_row(self) -> f32 {
+        self.brand + SEARCH_W + self.tabs + self.buttons + 40.0
+    }
+}
+
 pub struct GogglesApp {
     core: Arc<Goggles>,
     /// The open window's context; an unused one while in the tray.
@@ -327,7 +347,7 @@ pub struct GogglesApp {
     /// Proton builds umu can use (refreshed when they may have changed).
     proton_builds: Vec<ProtonBuild>,
     /// What each game ran with last time, read from its log on first view.
-    proton_used: HashMap<u64, Option<String>>,
+    last_ran: HashMap<u64, LastRun>,
     ge_releases: GeList,
     /// GE-Proton downloads in progress, by folder: done, total, cancel.
     proton_jobs: HashMap<String, (u64, u64, CancellationToken)>,
@@ -352,6 +372,7 @@ pub struct GogglesApp {
     login: Login,
     toasts: Vec<Toast>,
     actions: Vec<Action>,
+    top_widths: TopWidths,
 }
 
 fn s(e: impl std::fmt::Display) -> String {
@@ -413,7 +434,7 @@ impl GogglesApp {
             last_purchase_check: None,
             store_watch_until: None,
             proton_builds: proton::installed(),
-            proton_used: HashMap::new(),
+            last_ran: HashMap::new(),
             ge_releases: GeList::NotLoaded,
             proton_jobs: HashMap::new(),
             extra_jobs: HashMap::new(),
@@ -430,6 +451,7 @@ impl GogglesApp {
             login: Login::Idle,
             toasts: Vec::new(),
             actions: Vec::new(),
+            top_widths: TopWidths::default(),
         };
         // Cached library on screen immediately; the network catches up.
         let lib = app.core.library();
@@ -699,7 +721,7 @@ impl GogglesApp {
                 }
                 Msg::GameState(id, running) => {
                     // The log is rewritten on every launch.
-                    self.proton_used.remove(&id);
+                    self.last_ran.remove(&id);
                     if let Some(&i) = self.index.get(&id) {
                         self.games[i].running = running;
                     }
@@ -1366,6 +1388,9 @@ impl GogglesApp {
 
     // ---- views -------------------------------------------------------------
 
+    /// One row while everything fits; else the tabs get a row of their own.
+    /// Goes by last frame's measured widths, so a long user name or a
+    /// download count can't make things overlap.
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top")
             .frame(
@@ -1374,144 +1399,176 @@ impl GogglesApp {
                     .inner_margin(egui::Margin::symmetric(14, 10)),
             )
             .show(ui, |ui| {
+                let mut widths = self.top_widths;
+                let stacked = widths.one_row() > ui.available_width();
                 ui.horizontal(|ui| {
+                    let left = ui.cursor().left();
                     brand_mark(ui);
                     ui.label(RichText::new("Goggles").strong().size(16.0));
                     ui.add_space(12.0);
-
-                    let search = egui::TextEdit::singleline(&mut self.query)
-                        .id(egui::Id::unique("search"))
-                        .hint_text(ic::styled(
-                            ic::SEARCH,
-                            if self.filter == Filter::Wishlist {
-                                "Search wishlist"
-                            } else {
-                                "Search library"
-                            },
-                            ic::BODY,
-                            TEXT_FAINT,
-                        ))
-                        .desired_width(260.0);
-                    ui.add(search).on_hover_text("Ctrl+F or /");
-
-                    ui.add_space(8.0);
-                    for (f, label) in [
-                        (
-                            Filter::All,
-                            egui::text::LayoutJob::simple_singleline(
-                                "All".into(),
-                                FontId::proportional(ic::BODY),
-                                TEXT,
-                            ),
-                        ),
-                        (Filter::Installed, ic::label(ic::CHECK_CIRCLE, "Installed")),
-                        (Filter::Linux, ic::label(ic::LINUX, "Linux")),
-                        (Filter::Windows, ic::label(ic::WINDOWS, "Windows")),
-                        (
-                            Filter::Wishlist,
-                            ic::styled(ic::HEART, "Wishlist", ic::BODY, TEXT),
-                        ),
-                    ] {
-                        ui.selectable_value(&mut self.filter, f, label);
+                    widths.brand = ui.cursor().left() - left;
+                    if !stacked {
+                        self.search_box(ui, SEARCH_W);
+                        ui.add_space(8.0);
+                        widths.tabs = self.filter_tabs(ui);
                     }
-
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Account: a menu with who you are and sign-out.
-                        // (Settings has its own button; they no longer overlap.)
-                        match &self.account {
-                            Some(a) => {
-                                let name = if a.username.is_empty() {
-                                    "Account"
-                                } else {
-                                    &a.username
-                                };
-                                let remembered = a.remembered;
-                                let mut account_label = ic::label(ic::USER, name);
-                                account_label.append(
-                                    ic::CHEVRON_DOWN,
-                                    ic::BODY * 0.6,
-                                    egui::TextFormat {
-                                        font_id: FontId::new(ic::BODY * 0.75, ic::family()),
-                                        color: TEXT_DIM,
-                                        valign: Align::Center,
-                                        ..Default::default()
-                                    },
-                                );
-                                ui.menu_button(account_label, |ui| {
-                                    ui.set_min_width(220.0);
-                                    ui.label(
-                                        RichText::new(format!("Signed in as {name}")).strong(),
-                                    );
-                                    let note = if remembered {
-                                        "Session stored in your system keyring"
-                                    } else {
-                                        "Keyring unavailable: sign-in won't be remembered"
-                                    };
-                                    ui.label(RichText::new(note).color(TEXT_FAINT).size(12.0));
-                                    ui.separator();
-                                    if ui.button(ic::label(ic::SIGN_OUT, "Sign out")).clicked() {
-                                        self.actions.push(Action::Logout);
-                                        ui.close();
-                                    }
-                                });
-                            }
-                            None => {
-                                if ui.button(ic::label(ic::SIGN_IN, "Sign in")).clicked() {
-                                    self.actions.push(Action::Login);
-                                }
-                            }
-                        }
-                        if ui
-                            .button(ic::icon(ic::GEAR))
-                            .on_hover_text("Settings")
-                            .clicked()
-                        {
-                            self.actions.push(Action::ToggleSettings);
-                        }
-                        if self.refreshing {
-                            ui.add(egui::Spinner::new());
-                        } else {
-                            let r = ui
-                                .add_enabled(
-                                    self.account.is_some(),
-                                    egui::Button::new(ic::icon(ic::REFRESH)),
-                                )
-                                .on_hover_text(match self.new_purchases {
-                                    0 => "Refresh library (Ctrl+R)".to_string(),
-                                    1 => "1 new item on GOG: refresh to add it (Ctrl+R)".into(),
-                                    n => format!(
-                                        "{n} new items on GOG: refresh to add them (Ctrl+R)"
-                                    ),
-                                });
-                            if self.new_purchases > 0 {
-                                count_badge(ui, r.rect, self.new_purchases);
-                            }
-                            if r.clicked() {
-                                self.actions.push(Action::Refresh);
-                            }
-                        }
-                        let n = self.jobs.len();
-                        let label: egui::WidgetText = if n > 0 {
-                            ic::styled(ic::DOWNLOAD, &n.to_string(), ic::BODY, BUSY).into()
-                        } else {
-                            ic::icon(ic::DOWNLOAD).into()
-                        };
-                        if ui.button(label).on_hover_text("Downloads").clicked() {
-                            self.actions.push(Action::ToggleDownloads);
-                        }
-                        // Buying happens on gog.com in the user's own browser:
-                        // GOG has no purchase API, and card details shouldn't
-                        // pass through a web view Goggles controls.
-                        if store_button(ui)
-                            .on_hover_text("Open the GOG store in your browser")
-                            .clicked()
-                        {
-                            self.watch_store();
-                            open_external(STORE_URL.as_ref(), &mut self.toasts);
+                        let right = ui.max_rect().right();
+                        self.top_buttons(ui);
+                        widths.buttons = right - ui.min_rect().left();
+                        if stacked {
+                            ui.add_space(8.0);
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                // Less the box's own margins.
+                                let w = (ui.available_width() - 8.0).clamp(80.0, 420.0);
+                                self.search_box(ui, w);
+                            });
                         }
                     });
                 });
+                if stacked {
+                    ui.horizontal(|ui| widths.tabs = self.filter_tabs(ui));
+                }
+                if widths != self.top_widths {
+                    self.top_widths = widths;
+                    ui.ctx().request_repaint();
+                }
             });
+    }
+
+    fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
+        let search = egui::TextEdit::singleline(&mut self.query)
+            .id(egui::Id::unique("search"))
+            .hint_text(ic::styled(
+                ic::SEARCH,
+                if self.filter == Filter::Wishlist {
+                    "Search wishlist"
+                } else {
+                    "Search library"
+                },
+                ic::BODY,
+                TEXT_FAINT,
+            ))
+            .desired_width(width);
+        ui.add(search).on_hover_text("Ctrl+F or /");
+    }
+
+    /// The library filters and the wishlist; returns their width.
+    fn filter_tabs(&mut self, ui: &mut egui::Ui) -> f32 {
+        let left = ui.cursor().left();
+        for (f, label) in [
+            (
+                Filter::All,
+                egui::text::LayoutJob::simple_singleline(
+                    "All".into(),
+                    FontId::proportional(ic::BODY),
+                    TEXT,
+                ),
+            ),
+            (Filter::Installed, ic::label(ic::CHECK_CIRCLE, "Installed")),
+            (Filter::Linux, ic::label(ic::LINUX, "Linux")),
+            (Filter::Windows, ic::label(ic::WINDOWS, "Windows")),
+            (
+                Filter::Wishlist,
+                ic::styled(ic::HEART, "Wishlist", ic::BODY, TEXT),
+            ),
+        ] {
+            ui.selectable_value(&mut self.filter, f, label);
+        }
+        ui.cursor().left() - left
+    }
+
+    /// Account, settings, refresh, downloads and store, from the right.
+    fn top_buttons(&mut self, ui: &mut egui::Ui) {
+        // Account: a menu with who you are and sign-out.
+        // (Settings has its own button; they no longer overlap.)
+        match &self.account {
+            Some(a) => {
+                let name = if a.username.is_empty() {
+                    "Account"
+                } else {
+                    &a.username
+                };
+                let remembered = a.remembered;
+                let mut account_label = ic::label(ic::USER, name);
+                account_label.append(
+                    ic::CHEVRON_DOWN,
+                    ic::BODY * 0.6,
+                    egui::TextFormat {
+                        font_id: FontId::new(ic::BODY * 0.75, ic::family()),
+                        color: TEXT_DIM,
+                        valign: Align::Center,
+                        ..Default::default()
+                    },
+                );
+                ui.menu_button(account_label, |ui| {
+                    ui.set_min_width(220.0);
+                    ui.label(RichText::new(format!("Signed in as {name}")).strong());
+                    let note = if remembered {
+                        "Session stored in your system keyring"
+                    } else {
+                        "Keyring unavailable: sign-in won't be remembered"
+                    };
+                    ui.label(RichText::new(note).color(TEXT_FAINT).size(12.0));
+                    ui.separator();
+                    if ui.button(ic::label(ic::SIGN_OUT, "Sign out")).clicked() {
+                        self.actions.push(Action::Logout);
+                        ui.close();
+                    }
+                });
+            }
+            None => {
+                if ui.button(ic::label(ic::SIGN_IN, "Sign in")).clicked() {
+                    self.actions.push(Action::Login);
+                }
+            }
+        }
+        if ui
+            .button(ic::icon(ic::GEAR))
+            .on_hover_text("Settings")
+            .clicked()
+        {
+            self.actions.push(Action::ToggleSettings);
+        }
+        if self.refreshing {
+            ui.add(egui::Spinner::new());
+        } else {
+            let r = ui
+                .add_enabled(
+                    self.account.is_some(),
+                    egui::Button::new(ic::icon(ic::REFRESH)),
+                )
+                .on_hover_text(match self.new_purchases {
+                    0 => "Refresh library (Ctrl+R)".to_string(),
+                    1 => "1 new item on GOG: refresh to add it (Ctrl+R)".into(),
+                    n => format!("{n} new items on GOG: refresh to add them (Ctrl+R)"),
+                });
+            if self.new_purchases > 0 {
+                count_badge(ui, r.rect, self.new_purchases);
+            }
+            if r.clicked() {
+                self.actions.push(Action::Refresh);
+            }
+        }
+        let n = self.jobs.len();
+        let label: egui::WidgetText = if n > 0 {
+            ic::styled(ic::DOWNLOAD, &n.to_string(), ic::BODY, BUSY).into()
+        } else {
+            ic::icon(ic::DOWNLOAD).into()
+        };
+        if ui.button(label).on_hover_text("Downloads").clicked() {
+            self.actions.push(Action::ToggleDownloads);
+        }
+        // Buying happens on gog.com in the user's own browser:
+        // GOG has no purchase API, and card details shouldn't
+        // pass through a web view Goggles controls.
+        if store_button(ui)
+            .on_hover_text("Open the GOG store in your browser")
+            .clicked()
+        {
+            self.watch_store();
+            open_external(STORE_URL.as_ref(), &mut self.toasts);
+        }
     }
 
     fn visible_games(&self) -> Vec<usize> {
@@ -1930,14 +1987,12 @@ impl GogglesApp {
             .default_size(400.0)
             .min_size(320.0)
             .max_size(620.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::same(16)),
-            )
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(PANEL_MARGIN))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // In line with the content below (see `panel_scroll`).
+                        ui.add_space(12.0);
                         if ui
                             .button(ic::icon(ic::XMARK))
                             .on_hover_text("Close (Esc)")
@@ -1947,167 +2002,165 @@ impl GogglesApp {
                         }
                     });
                 });
-                let w = ui.available_width();
-                let hero = Rect::from_min_size(ui.cursor().min, vec2(w, w * COVER_ASPECT));
-                ui.allocate_rect(hero, Sense::hover());
-                match self.covers.get_mut(&id) {
-                    Some(Cover::Ready(tex, used)) => {
-                        *used = self.frame_no;
-                        paint_texture(ui, tex, hero, 8);
+                panel_scroll(ui, id, |ui| {
+                    let w = ui.available_width();
+                    let hero = Rect::from_min_size(ui.cursor().min, vec2(w, w * COVER_ASPECT));
+                    ui.allocate_rect(hero, Sense::hover());
+                    match self.covers.get_mut(&id) {
+                        Some(Cover::Ready(tex, used)) => {
+                            *used = self.frame_no;
+                            paint_texture(ui, tex, hero, 8);
+                        }
+                        _ => paint_placeholder(ui, hero, &it.title, 8),
                     }
-                    _ => paint_placeholder(ui, hero, &it.title, 8),
-                }
 
-                ui.add_space(8.0);
-                ui.label(RichText::new(&it.title).size(20.0).strong());
-                let details = match self.store_details.get(&id) {
-                    Some(Fetch::Ready(d)) => Some(d.clone()),
-                    _ => None,
-                };
-                if let Some(d) = &details
-                    && !d.genres.is_empty()
-                {
-                    ui.label(
-                        RichText::new(d.genres.join(" · "))
-                            .color(TEXT_DIM)
-                            .size(13.0),
-                    );
-                }
-                let plats = platforms_of(&it.platforms);
-                if !plats.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 16.0;
-                        for (glyph, name) in plats {
-                            ui.label(ic::styled(glyph, name, 15.0, TEXT_DIM));
-                        }
-                    });
-                }
-                if let Some(p) = &it.price {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let now = if p.free {
-                            "Free".to_string()
-                        } else {
-                            p.now.clone()
-                        };
-                        ui.label(RichText::new(now).size(18.0).strong());
-                        if let Some(d) = p.discount {
-                            sale_badge(ui, d);
-                            ui.label(RichText::new(&p.base).strikethrough().color(TEXT_FAINT));
-                        }
-                    });
-                }
-                ui.add_space(6.0);
-
-                ui.horizontal(|ui| {
-                    if let Some(url) = &it.url
-                        && ui
-                            .add(
-                                egui::Button::new(ic::trailing(
-                                    "View on GOG",
-                                    ic::EXTERNAL_LINK,
-                                    Color32::WHITE,
-                                ))
-                                .fill(GOG_PURPLE)
-                                .min_size(vec2(0.0, 34.0)),
-                            )
-                            .on_hover_text("Open its store page in your browser")
-                            .clicked()
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(&it.title).size(20.0).strong());
+                    let details = match self.store_details.get(&id) {
+                        Some(Fetch::Ready(d)) => Some(d.clone()),
+                        _ => None,
+                    };
+                    if let Some(d) = &details
+                        && !d.genres.is_empty()
                     {
-                        self.actions.push(Action::OpenStorePage(url.clone()));
+                        ui.label(
+                            RichText::new(d.genres.join(" · "))
+                                .color(TEXT_DIM)
+                                .size(13.0),
+                        );
                     }
-                    if self.index.contains_key(&id) {
-                        ui.label(ic::styled(
-                            ic::CHECK_CIRCLE,
-                            "In your library",
-                            ic::BODY,
-                            INSTALLED,
-                        ));
-                    } else if self.wish_busy.contains(&id) {
-                        ui.add(egui::Spinner::new());
-                    } else if self.wish_ids.contains(&id) {
-                        if ui
+                    let plats = platforms_of(&it.platforms);
+                    if !plats.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 16.0;
+                            for (glyph, name) in plats {
+                                ui.label(ic::styled(glyph, name, 15.0, TEXT_DIM));
+                            }
+                        });
+                    }
+                    if let Some(p) = &it.price {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let now = if p.free {
+                                "Free".to_string()
+                            } else {
+                                p.now.clone()
+                            };
+                            ui.label(RichText::new(now).size(18.0).strong());
+                            if let Some(d) = p.discount {
+                                sale_badge(ui, d);
+                                ui.label(RichText::new(&p.base).strikethrough().color(TEXT_FAINT));
+                            }
+                        });
+                    }
+                    ui.add_space(6.0);
+
+                    ui.horizontal(|ui| {
+                        if let Some(url) = &it.url
+                            && ui
+                                .add(
+                                    egui::Button::new(ic::trailing(
+                                        "View on GOG",
+                                        ic::EXTERNAL_LINK,
+                                        Color32::WHITE,
+                                    ))
+                                    .fill(GOG_PURPLE)
+                                    .min_size(vec2(0.0, 34.0)),
+                                )
+                                .on_hover_text("Open its store page in your browser")
+                                .clicked()
+                        {
+                            self.actions.push(Action::OpenStorePage(url.clone()));
+                        }
+                        if self.index.contains_key(&id) {
+                            ui.label(ic::styled(
+                                ic::CHECK_CIRCLE,
+                                "In your library",
+                                ic::BODY,
+                                INSTALLED,
+                            ));
+                        } else if self.wish_busy.contains(&id) {
+                            ui.add(egui::Spinner::new());
+                        } else if self.wish_ids.contains(&id) {
+                            if ui
+                                .add(
+                                    egui::Button::new(ic::styled(
+                                        ic::HEART,
+                                        "On wishlist",
+                                        ic::BODY,
+                                        WISH,
+                                    ))
+                                    .min_size(vec2(0.0, 34.0)),
+                                )
+                                .on_hover_text("Remove from wishlist")
+                                .clicked()
+                            {
+                                self.actions.push(Action::Wishlist(id, false));
+                            }
+                        } else if ui
                             .add(
                                 egui::Button::new(ic::styled(
                                     ic::HEART,
-                                    "On wishlist",
+                                    "Add to wishlist",
                                     ic::BODY,
-                                    WISH,
+                                    TEXT,
                                 ))
                                 .min_size(vec2(0.0, 34.0)),
                             )
-                            .on_hover_text("Remove from wishlist")
                             .clicked()
                         {
-                            self.actions.push(Action::Wishlist(id, false));
+                            self.actions.push(Action::Wishlist(id, true));
                         }
-                    } else if ui
-                        .add(
-                            egui::Button::new(ic::styled(
-                                ic::HEART,
-                                "Add to wishlist",
-                                ic::BODY,
-                                TEXT,
-                            ))
-                            .min_size(vec2(0.0, 34.0)),
-                        )
-                        .clicked()
+                    });
+
+                    match self.store_details.get(&id) {
+                        Some(Fetch::Loading) => {
+                            ui.add_space(8.0);
+                            ui.add(egui::Spinner::new());
+                        }
+                        Some(Fetch::Failed(e)) => {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!("Couldn't load the details: {e}"))
+                                    .color(TEXT_FAINT),
+                            );
+                        }
+                        _ => {}
+                    }
+                    let Some(d) = details else { return };
+                    let mut credits = Vec::new();
+                    if let Some(dev) = &d.developer {
+                        credits.push(("Developer", dev.clone()));
+                    }
+                    if let Some(publ) = d
+                        .publisher
+                        .as_ref()
+                        .filter(|p| Some(*p) != d.developer.as_ref())
                     {
-                        self.actions.push(Action::Wishlist(id, true));
+                        credits.push(("Publisher", publ.clone()));
+                    }
+                    if let Some(y) = &d.released {
+                        credits.push(("Released", y.clone()));
+                    }
+                    if !credits.is_empty() {
+                        ui.add_space(8.0);
+                        egui::Grid::new("store-credits")
+                            .num_columns(2)
+                            .spacing(vec2(12.0, 2.0))
+                            .show(ui, |ui| {
+                                for (k, v) in credits {
+                                    ui.label(RichText::new(k).color(TEXT_FAINT).size(13.0));
+                                    ui.label(RichText::new(v).color(TEXT_DIM).size(13.0));
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                    if !d.description.is_empty() {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(RichText::new(&d.description).color(TEXT_DIM));
                     }
                 });
-
-                match self.store_details.get(&id) {
-                    Some(Fetch::Loading) => {
-                        ui.add_space(8.0);
-                        ui.add(egui::Spinner::new());
-                    }
-                    Some(Fetch::Failed(e)) => {
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(format!("Couldn't load the details: {e}"))
-                                .color(TEXT_FAINT),
-                        );
-                    }
-                    _ => {}
-                }
-                let Some(d) = details else { return };
-                let mut credits = Vec::new();
-                if let Some(dev) = &d.developer {
-                    credits.push(("Developer", dev.clone()));
-                }
-                if let Some(publ) = d
-                    .publisher
-                    .as_ref()
-                    .filter(|p| Some(*p) != d.developer.as_ref())
-                {
-                    credits.push(("Publisher", publ.clone()));
-                }
-                if let Some(y) = &d.released {
-                    credits.push(("Released", y.clone()));
-                }
-                if !credits.is_empty() {
-                    ui.add_space(8.0);
-                    egui::Grid::new("store-credits")
-                        .num_columns(2)
-                        .spacing(vec2(12.0, 2.0))
-                        .show(ui, |ui| {
-                            for (k, v) in credits {
-                                ui.label(RichText::new(k).color(TEXT_FAINT).size(13.0));
-                                ui.label(RichText::new(v).color(TEXT_DIM).size(13.0));
-                                ui.end_row();
-                            }
-                        });
-                }
-                if !d.description.is_empty() {
-                    ui.add_space(8.0);
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(&d.description).color(TEXT_DIM));
-                        });
-                }
             });
     }
 
@@ -2122,14 +2175,12 @@ impl GogglesApp {
             .default_size(400.0)
             .min_size(320.0)
             .max_size(620.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::same(16)),
-            )
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(PANEL_MARGIN))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // In line with the content below (see `panel_scroll`).
+                        ui.add_space(12.0);
                         if ui
                             .button(ic::icon(ic::XMARK))
                             .on_hover_text("Close (Esc)")
@@ -2139,60 +2190,58 @@ impl GogglesApp {
                         }
                     });
                 });
-                let w = ui.available_width();
-                let hero = Rect::from_min_size(ui.cursor().min, vec2(w, w * COVER_ASPECT));
-                ui.allocate_rect(hero, Sense::hover());
-                match self.covers.get(&id) {
-                    Some(Cover::Ready(tex, _)) => paint_texture(ui, tex, hero, 8),
-                    _ => paint_placeholder(ui, hero, &g.title, 8),
-                }
+                panel_scroll(ui, id, |ui| {
+                    let w = ui.available_width();
+                    let hero = Rect::from_min_size(ui.cursor().min, vec2(w, w * COVER_ASPECT));
+                    ui.allocate_rect(hero, Sense::hover());
+                    match self.covers.get(&id) {
+                        Some(Cover::Ready(tex, _)) => paint_texture(ui, tex, hero, 8),
+                        _ => paint_placeholder(ui, hero, &g.title, 8),
+                    }
 
-                ui.add_space(8.0);
-                ui.label(RichText::new(&g.title).size(20.0).strong());
-                // Genre on its own line, then platforms as icon + name.
-                if !g.category.is_empty() {
-                    ui.label(RichText::new(&g.category).color(TEXT_DIM).size(13.0));
-                }
-                let plats = platforms(&g);
-                if !plats.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 16.0;
-                        for (glyph, name) in plats {
-                            ui.label(ic::styled(glyph, name, 15.0, TEXT_DIM));
-                        }
-                    });
-                }
-                self.protondb_badge(ui, &g);
-                if let Some(inst) = &g.installed {
-                    let ver = inst
-                        .version
-                        .as_deref()
-                        .map(|v| format!(" · {}", version_label(v)))
-                        .unwrap_or_default();
-                    ui.label(ic::styled(
-                        ic::CHECK_CIRCLE,
-                        &format!("Installed · {}{ver}", fmt_bytes(inst.size)),
-                        13.0,
-                        INSTALLED,
-                    ));
-                }
-                ui.add_space(6.0);
-
-                self.detail_actions(ui, &g);
-                self.dlc_section(ui, id, g.installed.is_some());
-                self.extras_section(ui, id);
-
-                if let Some(DetailState::Ready(d)) = self.details.get(&id)
-                    && !d.description.is_empty()
-                {
                     ui.add_space(8.0);
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(&d.description).color(TEXT_DIM));
+                    ui.label(RichText::new(&g.title).size(20.0).strong());
+                    // Genre on its own line, then platforms as icon + name.
+                    if !g.category.is_empty() {
+                        ui.label(RichText::new(&g.category).color(TEXT_DIM).size(13.0));
+                    }
+                    let plats = platforms(&g);
+                    if !plats.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 16.0;
+                            for (glyph, name) in plats {
+                                ui.label(ic::styled(glyph, name, 15.0, TEXT_DIM));
+                            }
                         });
-                }
+                    }
+                    self.protondb_badge(ui, &g);
+                    if let Some(inst) = &g.installed {
+                        let ver = inst
+                            .version
+                            .as_deref()
+                            .map(|v| format!(" · {}", version_label(v)))
+                            .unwrap_or_default();
+                        ui.label(ic::styled(
+                            ic::CHECK_CIRCLE,
+                            &format!("Installed · {}{ver}", fmt_bytes(inst.size)),
+                            13.0,
+                            INSTALLED,
+                        ));
+                    }
+                    ui.add_space(6.0);
+
+                    self.detail_actions(ui, &g);
+                    self.dlc_section(ui, id, g.installed.is_some());
+                    self.extras_section(ui, id);
+
+                    if let Some(DetailState::Ready(d)) = self.details.get(&id)
+                        && !d.description.is_empty()
+                    {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(RichText::new(&d.description).color(TEXT_DIM));
+                    }
+                });
             });
     }
 
@@ -2762,16 +2811,16 @@ impl GogglesApp {
                         if inst.os == "windows" {
                             let core = &self.core;
                             let used = self
-                                .proton_used
+                                .last_ran
                                 .entry(id)
-                                .or_insert_with(|| core.proton_last_used(id))
+                                .or_insert_with(|| core.last_ran_with(id))
                                 .clone();
                             let umu = self.caps.umu && self.settings.runner != Runner::Wine;
                             if let Some(choice) = proton_picker(
                                 ui,
                                 id,
                                 umu,
-                                used.as_deref(),
+                                &used,
                                 &inst.proton,
                                 &self.proton_builds,
                             ) {
@@ -2779,10 +2828,20 @@ impl GogglesApp {
                             }
                             if umu
                                 && ui
-                                    .link(RichText::new("Download other Proton versions…").size(12.0))
+                                    .add(row_button(ic::label(
+                                        ic::DOWNLOAD,
+                                        "Download other Proton versions",
+                                    )))
                                     .clicked()
                             {
                                 self.actions.push(Action::ToggleSettings);
+                            }
+                            if is_dos {
+                                ui.label(
+                                    RichText::new("Play uses DOSBox Staging; the Proton settings are for the \"via Wine\" choices in the menu next to it.")
+                                        .color(TEXT_FAINT)
+                                        .size(11.0),
+                                );
                             }
                             ui.add_space(4.0);
                             ui.checkbox(&mut o.bundled_wrappers, "Use the game's bundled DirectX wrapper")
@@ -3591,6 +3650,32 @@ fn section_title(text: &str) -> RichText {
     RichText::new(text).color(TEXT).size(15.0).strong()
 }
 
+/// The side panels' margins: narrower on the right, where the scroll bar
+/// goes; `panel_scroll` pads the content to match the left.
+const PANEL_MARGIN: egui::Margin = egui::Margin {
+    left: 16,
+    right: 4,
+    top: 16,
+    bottom: 0,
+};
+
+/// Scrolls a side panel's content when it's taller than the window. Each
+/// game (`id`) keeps its own position.
+fn panel_scroll(ui: &mut egui::Ui, id: u64, add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt(("side-panel", id))
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    right: 12,
+                    bottom: 16,
+                    ..Default::default()
+                })
+                .show(ui, add);
+        });
+}
+
 /// A compact button for list rows (extras, Proton builds, downloads):
 /// smaller than the main actions but with room around its icon.
 fn row_button<'a>(content: impl Into<egui::WidgetText>) -> egui::Button<'a> {
@@ -4286,13 +4371,12 @@ fn runner_name(r: Runner) -> &'static str {
     }
 }
 
-/// DOSBox Staging choices for a DOS game: picture style and CPU speed.
-/// "Runs with" plus the Proton dropdown. Returns a new choice if one was made.
+/// "Ran with" plus the Proton dropdown. Returns a new choice if one was made.
 fn proton_picker(
     ui: &mut egui::Ui,
     id: u64,
     umu: bool,
-    used: Option<&str>,
+    used: &LastRun,
     current: &ProtonChoice,
     builds: &[ProtonBuild],
 ) -> Option<ProtonChoice> {
@@ -4311,8 +4395,16 @@ fn proton_picker(
         .show(ui, |ui| {
             ui.label("Ran with");
             ui.label(match used {
-                Some(name) => RichText::new(format!("Proton · {name}")).color(TEXT),
-                None => RichText::new("Not started yet").color(TEXT_FAINT),
+                LastRun::Proton(Some(name)) => {
+                    RichText::new(format!("Proton · {name}")).color(TEXT)
+                }
+                LastRun::Proton(None) => RichText::new("Proton").color(TEXT),
+                LastRun::DosboxStaging(Some(v)) => {
+                    RichText::new(format!("DOSBox Staging {v}")).color(TEXT)
+                }
+                LastRun::DosboxStaging(None) => RichText::new("DOSBox Staging").color(TEXT),
+                LastRun::Other => RichText::new("Without Proton").color(TEXT),
+                LastRun::Never => RichText::new("Not started yet").color(TEXT_FAINT),
             })
             .on_hover_text("From the game's log of its last launch");
             ui.end_row();
@@ -4350,6 +4442,7 @@ fn proton_picker(
     picked
 }
 
+/// DOSBox Staging choices for a DOS game: picture style and CPU speed.
 fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
     use goggles_core::dosbox::{CpuSpeed, Picture};
     egui::Grid::new(("dos-opts", id)).num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {

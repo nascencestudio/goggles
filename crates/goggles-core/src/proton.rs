@@ -180,15 +180,44 @@ pub fn protonpath(choice: &ProtonChoice) -> Result<Option<OsString>> {
     }
 }
 
-/// What the game ran with last time, from umu's start-up line in its log:
-/// `Running 'UMU-Proton-11.0-2e-x86_64' using runtime 'steamrt4'`.
-pub fn last_used(log: &Path) -> Option<String> {
-    let file = std::fs::File::open(log).ok()?;
-    // umu prints this before the game starts; the start of the log is enough.
+/// What a game ran with last time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LastRun {
+    /// No log: never started.
+    Never,
+    /// Through umu, and with which build if it got that far.
+    Proton(Option<String>),
+    /// DOSBox Staging, with its version if the log says.
+    DosboxStaging(Option<String>),
+    /// Something that doesn't name itself: DevilutionX, plain Wine.
+    Other,
+}
+
+/// What the game ran with last time, from the start of its log: umu's
+/// `Running 'UMU-Proton-11.0-2e-x86_64' using runtime 'steamrt4'`, or
+/// DOSBox Staging's `... | dosbox-staging version 0.83.1 ()`.
+pub fn last_used(log: &Path) -> LastRun {
+    let Ok(file) = std::fs::File::open(log) else {
+        return LastRun::Never;
+    };
+    // Both print this before the game starts; the start of the log is enough.
     let reader = std::io::BufReader::new(file.take(512 * 1024));
-    let mut found = None;
+    let mut found = LastRun::Other;
     for line in reader.split(b'\n').map_while(std::result::Result::ok) {
         let line = String::from_utf8_lossy(&line);
+        if found == LastRun::Other {
+            if let Some((_, v)) = line.split_once("| dosbox-staging version ") {
+                let version = v.split_whitespace().next().filter(|v| {
+                    v.len() <= 32
+                        && v.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+                });
+                return LastRun::DosboxStaging(version.map(str::to_owned));
+            }
+            if line.contains("umu-launcher version ") {
+                found = LastRun::Proton(None);
+            }
+        }
         let Some(rest) = line.split_once("Running '").map(|(_, r)| r) else {
             continue;
         };
@@ -200,7 +229,7 @@ pub fn last_used(log: &Path) -> Option<String> {
             continue;
         }
         if valid_build_name(name) {
-            found = Some(name.to_string());
+            found = LastRun::Proton(Some(name.to_string()));
         }
     }
     found
@@ -550,15 +579,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            last_used(&log).as_deref(),
-            Some("UMU-Proton-11.0-2e-x86_64")
+            last_used(&log),
+            LastRun::Proton(Some("UMU-Proton-11.0-2e-x86_64".into()))
         );
         std::fs::write(
             &log,
             "wine: hello\nRunning '../x' using runtime 'steamrt4'\n",
         )
         .unwrap();
-        assert_eq!(last_used(&log), None);
+        assert_eq!(last_used(&log), LastRun::Other);
+        // Still downloading Proton, say.
+        std::fs::write(&log, "INFO: umu-launcher version 1.4.4\n").unwrap();
+        assert_eq!(last_used(&log), LastRun::Proton(None));
+        std::fs::write(
+            &log,
+            "date       time         | \n\
+             2026-12-29 09:14:35.844 | arguments: /app/bin/dosbox -c exit\n\
+             2026-12-29 09:14:35.844 | dosbox-staging version 0.83.1 ()\n",
+        )
+        .unwrap();
+        assert_eq!(
+            last_used(&log),
+            LastRun::DosboxStaging(Some("0.83.1".into()))
+        );
+        assert_eq!(last_used(&tmp.path().join("2.log")), LastRun::Never);
     }
 
     #[test]

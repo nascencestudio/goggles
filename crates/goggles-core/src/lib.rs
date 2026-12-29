@@ -2092,8 +2092,8 @@ impl Goggles {
         Ok(())
     }
 
-    /// The Proton build the game ran with last time, if it ran through umu.
-    pub fn proton_last_used(&self, id: u64) -> Option<String> {
+    /// What the game ran with last time.
+    pub fn last_ran_with(&self, id: u64) -> proton::LastRun {
         proton::last_used(&self.log_file(id))
     }
 

@@ -174,11 +174,15 @@ Housekeeping:
 - [x] Play-tested from the installed Flatpak: Diablo plays well (2026-12-18)
 - [x] Hellfire (DevilutionX) plays well from the Flatpak (2026-12-18)
 - [x] AUR PKGBUILD: optdepends `devilutionx`
-- [ ] NW.js games (CrossCode, 2026-12-20): fullscreen drew small in the top-left (NVIDIA +
+- [x] NW.js games (CrossCode, 2026-12-20): fullscreen drew small in the top-left (NVIDIA +
       XWayland, Chromium's in-process GPU compositing). Fixed by hand with
       `--disable-gpu-compositing`; built in: Play starts `game/<binary>` from start.sh's `./"Name"`
-      line directly with that flag, "GOG's start.sh (original)" stays in the menu. User to test in
-      Goggles (unit tests pass)
+      line directly with that flag, "GOG's start.sh (original)" stays in the menu. CrossCode
+      works from the installed Flatpak (2026-12-29)
+- [x] "Ran with" (2026-12-29) also names DOSBox Staging (it said "Not started yet" for anything but
+      Proton); the "Download other Proton versions" link is now a button
+- [x] Side panels (game details, wishlist) scroll as a whole, not just the description (2026-12-29)
+- [x] Top bar: when it doesn't fit on one row, the tabs move to a second (2026-12-29)
 - [ ] Controllers (asked 2026-12-20; user has PS4 + Xbox One pads over Bluetooth). GOG clients
       don't translate controllers (Steam Input is Steam's own); keep system-wide remapping (uinput)
       out of Goggles. Two pieces, like DevilutionX / DOSBox Staging:
