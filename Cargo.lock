@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "goggles"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arboard",
  "eframe",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "goggles-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "directories",
  "flate2",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "goggles-login"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "goggles-core",
  "tao",

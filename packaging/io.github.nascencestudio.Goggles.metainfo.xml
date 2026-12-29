@@ -71,6 +71,28 @@
   </branding>
 
   <releases>
+    <release version="0.2.1" date="2026-12-29">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>A tray icon: closing the window keeps Goggles running there, so downloads and cloud
+            saves carry on (Settings can make closing quit instead)</li>
+          <li>Starting Goggles again shows the one already running</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>CrossCode and similar games drew small in a corner instead of filling the screen</li>
+          <li>Descent, and DOS games GOG packs the same way, ran in GOG's old DOSBox: a small,
+            garbled window</li>
+          <li>The CPU speed setting had no effect in many DOS games, which could run too fast</li>
+          <li>The game details and wishlist panels now scroll when they don't fit</li>
+          <li>The top bar's buttons no longer cover the tabs in a narrow window</li>
+          <li>"Ran with" said "Not started yet" for games that don't use Proton</li>
+        </ul>
+        <p>Security: updated zbus, where a malformed message could cut Goggles off from D-Bus
+          (RUSTSEC-2026-0724).</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-20">
       <description>
         <p>New:</p>
