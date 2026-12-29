@@ -35,6 +35,11 @@ const DEVILUTIONX_HELLFIRE: usize = ENGINE_TASK_BASE + 1;
 /// own `start.sh` with the DOSBox it bundles.
 pub const DOSBOX_STAGING: usize = ENGINE_TASK_BASE + 2;
 pub const DOSBOX_ORIGINAL: usize = ENGINE_TASK_BASE + 3;
+/// GOG's NW.js games on Linux (CrossCode): the game's own binary started
+/// directly with Chromium's GPU compositing off (what Play starts), or
+/// GOG's `start.sh` as it is.
+pub const NWJS_FIXED: usize = ENGINE_TASK_BASE + 4;
+pub const NWJS_ORIGINAL: usize = ENGINE_TASK_BASE + 5;
 /// Windows-installed GOG DOS games: manifest task `i` in DOSBox Staging.
 const DOSBOX_WIN_BASE: usize = ENGINE_TASK_BASE + 1000;
 const DOSBOX_WIN_MAX: usize = 1000;
@@ -224,9 +229,64 @@ pub fn native_linux_spec(dir: &Path) -> Result<LaunchSpec> {
     })
 }
 
+/// An NW.js game (a bundled Chromium running the game's HTML), as GOG
+/// packs one: `game/package.json`, NW.js's resource pack, and a `start.sh`
+/// that runs `./"<name>"` from `game/`. Returns the binary to start.
+///
+/// Why they're started directly: with NVIDIA under XWayland, Chromium's
+/// GPU compositing (running in-process, as these games ask for) doesn't
+/// follow the window when it grows, so a fullscreen game draws at its
+/// first size in the top-left corner (CrossCode). Started with
+/// `--disable-gpu-compositing` it fills the window; the game itself still
+/// renders on the GPU. GOG's `start.sh` passes no arguments, hence the
+/// direct start, with the same working folder it uses.
+pub fn nwjs_binary(dir: &Path) -> Option<PathBuf> {
+    let game = dir.join("game");
+    if !game.join("package.json").is_file() || !game.join("nw_100_percent.pak").is_file() {
+        return None;
+    }
+    let start = std::fs::read_to_string(dir.join("start.sh")).ok()?;
+    let name = start_sh_binary(&start)?;
+    let bin = game.join(name);
+    (bin.is_file() && crate::fsutil::is_strictly_inside(dir, &bin)).then_some(bin)
+}
+
+/// The program GOG's `start.sh` runs from the game folder: its `./"Name"`
+/// (or `./Name`) line. Only a plain file name counts.
+fn start_sh_binary(script: &str) -> Option<&str> {
+    script.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("./")?;
+        let name = match rest.strip_prefix('"') {
+            Some(q) => q.split('"').next()?,
+            None => rest.split_whitespace().next()?,
+        };
+        let plain = !name.is_empty()
+            && name != "."
+            && name != ".."
+            && !name.contains(['/', '\\', '$', '`', '*', '?']);
+        plain.then_some(name)
+    })
+}
+
 /// Launch options of a native Linux game: none, unless it's a GOG DOSBox
-/// game and DOSBox Staging is available.
+/// game and DOSBox Staging is available, or an NW.js game.
 pub fn linux_tasks(dir: &Path) -> Vec<PlayTaskInfo> {
+    if nwjs_binary(dir).is_some() {
+        return vec![
+            PlayTaskInfo {
+                index: NWJS_FIXED,
+                name: "Play (fills the window)".into(),
+                is_default: true,
+                dosbox: false,
+            },
+            PlayTaskInfo {
+                index: NWJS_ORIGINAL,
+                name: "GOG's start.sh (original)".into(),
+                is_default: false,
+                dosbox: false,
+            },
+        ];
+    }
     if crate::dosbox::staging().is_none() || crate::dosbox::detect(dir).is_none() {
         return Vec::new();
     }
@@ -255,6 +315,18 @@ pub fn linux_spec(
     options: crate::GameOptions,
     settings_file: &Path,
 ) -> Result<LaunchSpec> {
+    if task == Some(NWJS_ORIGINAL) {
+        return native_linux_spec(dir);
+    }
+    if let Some(bin) = nwjs_binary(dir) {
+        return Ok(LaunchSpec {
+            program: bin,
+            args: vec!["--disable-gpu-compositing".into()],
+            cwd: dir.join("game"),
+            windows: false,
+            engine: false,
+        });
+    }
     let staging = match task {
         Some(DOSBOX_ORIGINAL) => None,
         _ => crate::dosbox::staging().zip(crate::dosbox::detect(dir)),
@@ -765,6 +837,52 @@ pub fn regedit_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_sh_binaries() {
+        let crosscode = "cd \"${CURRENT_DIR}/game\" \nchmod +x * \n ./\"CrossCode\" \n";
+        assert_eq!(start_sh_binary(crosscode), Some("CrossCode"));
+        assert_eq!(
+            start_sh_binary("  ./game.x86_64 --flag\n"),
+            Some("game.x86_64")
+        );
+        assert_eq!(start_sh_binary("./\"../evil\"\n"), None);
+        assert_eq!(start_sh_binary("./\"$BIN\"\n"), None);
+        assert_eq!(start_sh_binary("echo hi\n"), None);
+    }
+
+    #[test]
+    fn nwjs_games_are_found_and_started_directly() {
+        let d = std::env::temp_dir().join(format!("goggles-nwjs-{}", std::process::id()));
+        let game = d.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(
+            d.join("start.sh"),
+            "run_game() {\ncd game\n ./\"Cross Code\" \n}\n",
+        )
+        .unwrap();
+        // Not NW.js yet: no package.json / resource pack.
+        std::fs::write(game.join("Cross Code"), b"x").unwrap();
+        assert!(nwjs_binary(&d).is_none());
+        std::fs::write(game.join("package.json"), b"{}").unwrap();
+        std::fs::write(game.join("nw_100_percent.pak"), b"").unwrap();
+        assert_eq!(nwjs_binary(&d), Some(game.join("Cross Code")));
+        let tasks = linux_tasks(&d);
+        assert_eq!(
+            tasks.iter().map(|t| t.index).collect::<Vec<_>>(),
+            [NWJS_FIXED, NWJS_ORIGINAL]
+        );
+        let none = Path::new("/nonexistent");
+        let spec = linux_spec(&d, None, crate::GameOptions::default(), none).unwrap();
+        assert_eq!(spec.program, game.join("Cross Code"));
+        assert_eq!(spec.args, ["--disable-gpu-compositing"]);
+        assert_eq!(spec.cwd, game);
+        assert!(!spec.engine);
+        let orig =
+            linux_spec(&d, Some(NWJS_ORIGINAL), crate::GameOptions::default(), none).unwrap();
+        assert_eq!(orig.program, d.join("start.sh"));
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn system_xcb_goes_first_and_once() {

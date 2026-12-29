@@ -161,6 +161,22 @@ Housekeeping:
 - [x] Play-tested from the installed Flatpak: Diablo plays well (2026-12-18)
 - [x] Hellfire (DevilutionX) plays well from the Flatpak (2026-12-18)
 - [x] AUR PKGBUILD: optdepends `devilutionx`
+- [ ] NW.js games (CrossCode, 2026-12-20): fullscreen drew small in the top-left (NVIDIA +
+      XWayland, Chromium's in-process GPU compositing). Fixed by hand with
+      `--disable-gpu-compositing`; built in: Play starts `game/<binary>` from start.sh's `./"Name"`
+      line directly with that flag, "GOG's start.sh (original)" stays in the menu. User to test in
+      Goggles (unit tests pass)
+- [ ] Controllers (asked 2026-12-20; user has PS4 + Xbox One pads over Bluetooth). GOG clients
+      don't translate controllers (Steam Input is Steam's own); keep system-wide remapping (uinput)
+      out of Goggles. Two pieces, like DevilutionX / DOSBox Staging:
+  - [ ] Jazz² Resurrection (open-source JJ2 engine, native Linux, modern gamepad support) for the
+        user's Jazz Jackrabbit 2 (1597842603 Christmas Chronicles, 1351891846 Secret Files): engine
+        task like DevilutionX (build into the Flatpak; next to goggles, else PATH; GOG's Wine task
+        stays in the menu). Check which GOG data files it needs and its license
+  - [ ] DOSBox Staging controller mapping for DOS games, starting with the Jazz Jackrabbit
+        Collection (1808582759): check whether Jazz 1 supports the DOS joystick; if not, a per-game
+        mapper file binding pad buttons to its keys, written with Goggles' own DOSBox settings
+        (game folder untouched). Maybe a "Controller" option in the DOS game options
 - [ ] `Execute` script actions (redistributables, `directplay.cmd` "as admin") are skipped
       on purpose; revisit only if a game needs one (e.g. DirectPlay for LAN multiplayer)
 - [x] Proton first-launch download shown in the details panel (umu log lines)
