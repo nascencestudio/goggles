@@ -123,6 +123,8 @@ pub struct Settings {
     /// Closing the window leaves Goggles running in the tray (if there is
     /// one); otherwise it quits.
     pub close_to_tray: bool,
+    /// Ask GitHub whether there's a newer Goggles.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -137,6 +139,7 @@ impl Default for Settings {
             runner: Runner::Auto,
             protondb: true,
             close_to_tray: true,
+            check_updates: true,
         }
     }
 }
@@ -181,6 +184,7 @@ pub struct SettingsPatch {
     pub runner: Option<Runner>,
     pub protondb: Option<bool>,
     pub close_to_tray: Option<bool>,
+    pub check_updates: Option<bool>,
 }
 
 impl Settings {
@@ -208,6 +212,9 @@ impl Settings {
         }
         if let Some(v) = p.close_to_tray {
             self.close_to_tray = v;
+        }
+        if let Some(v) = p.check_updates {
+            self.check_updates = v;
         }
         self.clamp();
     }

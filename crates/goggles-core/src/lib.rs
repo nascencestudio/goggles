@@ -25,6 +25,7 @@ pub mod launch;
 pub mod proton;
 pub mod protondb;
 pub mod sandbox;
+pub mod selfupdate;
 pub mod store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -2095,6 +2096,31 @@ impl Goggles {
     /// What the game ran with last time.
     pub fn last_ran_with(&self, id: u64) -> proton::LastRun {
         proton::last_used(&self.log_file(id))
+    }
+
+    /// A newer version of Goggles itself, if there is one.
+    pub async fn check_self_update(&self) -> Result<Option<selfupdate::Update>> {
+        selfupdate::check(self.api.http()).await
+    }
+
+    /// Install a newer Goggles. It's used from the next start on
+    /// ([`selfupdate::start_new`]).
+    pub async fn self_update(
+        &self,
+        update: &selfupdate::Update,
+        progress: impl Fn(u64, u64) + Send,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        use selfupdate::Method;
+        match &update.method {
+            Method::Flatpak => {
+                selfupdate::update_flatpak(move |pct| progress(pct.into(), 100), cancel).await
+            }
+            Method::AppImage(file) => {
+                selfupdate::update_appimage(self.api.http(), update, file, progress, cancel).await
+            }
+            Method::Manual => Err(Error::Install("this copy can't update itself".into())),
+        }
     }
 
     /// Recent GE-Proton releases on GitHub.

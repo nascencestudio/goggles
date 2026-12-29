@@ -78,6 +78,7 @@ immediately, never logged or stored, and only an exact
 | Malicious archives | Linux installers are **never executed**: the embedded zip is read directly. Every entry is path-validated before anything is written, symlinks can't leave the game dir (including chained links), setuid bits are stripped, and size limits guard against zip bombs. |
 | Compromised UI (XSS → RCE) | Strict CSP (`script-src 'self'`, no inline, no remote). No `innerHTML`: all GOG data goes through `textContent`. Prototype frozen. IPC commands take **only IDs and enums**, never paths, URLs or command lines. The install folder changes only via a native picker run by the backend, and the Windows runner is an enum. Each command is individually allow-listed for the main window only. |
 | Path traversal | Directory names are sanitized; manifest paths (`goggame-*.info`) are confined to the game dir; uninstall refuses any path not strictly inside the install root it was installed to. |
+| Malicious updates | Updates to Goggles itself must be signed with the project's keys: the Flatpak's by GPG, checked by Flatpak; the AppImage's by an Ed25519 signature over the exact version, size and SHA-256, checked before the file is swapped in. Older versions are refused. The keys are only available to the signing jobs of a tagged release, and nothing is offered until a person publishes that release. |
 | Supply chain | No JavaScript or npm anywhere; a single-language Rust dependency tree that `cargo audit` can cover. |
 
 ## Speed
@@ -113,6 +114,11 @@ Goggles has a tray icon while it runs, and closing the window keeps it there
 (on desktops with a tray), so downloads and cloud saves carry on. Click the
 icon to open the window; quit from its menu or with Ctrl+Q. Settings can make
 closing quit instead. Starting Goggles again shows the one already running.
+
+Goggles updates itself: once a day it asks GitHub whether there's a newer
+version (Settings can turn that off), shows what changed, and installs it only
+when you say so. That works for the Flatpak and the AppImage; other installs
+get a link to the release.
 
 Not yet: GOG's patch files (updates use full installers), removing a single DLC.
 Goggles is a Linux client; macOS games aren't supported.

@@ -25,6 +25,8 @@ const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// How long D-Bus may hold up starting.
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a restarted Goggles waits for the old one.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -62,6 +64,24 @@ pub enum Claim {
     Ours(Connection),
     /// Goggles already runs, and was asked to show its window.
     AlreadyRunning,
+}
+
+/// After an update: give the old copy time to quit, so the new one takes
+/// its place instead of handing over to it.
+pub async fn wait_for_exit() {
+    let gone = async {
+        let conn = Connection::session().await?;
+        let bus = zbus::fdo::DBusProxy::new(&conn).await?;
+        while bus.name_has_owner(INSTANCE_IFACE.try_into()?).await? {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok::<_, zbus::Error>(())
+    };
+    match tokio::time::timeout(EXIT_TIMEOUT, gone).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("can't tell whether the old Goggles quit: {e}"),
+        Err(_) => tracing::warn!("the old Goggles is still running"),
+    }
 }
 
 /// Become the one running Goggles, or hand over to the one that is. An

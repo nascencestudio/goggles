@@ -23,6 +23,8 @@ you'll be credited in the release notes unless you'd rather not be.
   arguments.
 - Network traffic that isn't HTTPS to GOG, or that skips certificate checks.
 - The sign-in window loading anything other than GOG's sign-in pages.
+- Goggles installing an update of itself that isn't signed with the project's
+  keys, or an older version than the one that's running.
 
 How Goggles is built to resist these is described under "Security model"
 in the [README](README.md).

@@ -32,6 +32,7 @@ use crate::clipboard_watch;
 use crate::icons as ic;
 use crate::theme::*;
 use crate::tray::{Command, Tray};
+use crate::updater::{self, Updater};
 use crate::wake::Waker;
 
 const CARD_MIN_W: f32 = 230.0;
@@ -79,6 +80,8 @@ enum Msg {
     StoreSearch(String, Result<Vec<StoreItem>, String>),
     StoreDetails(u64, Result<StoreDetails, String>),
     ProtonDb(u64, Result<Option<Rating>, String>),
+    /// About a newer Goggles.
+    Updater(updater::Event),
 }
 
 struct UiEvents {
@@ -120,6 +123,7 @@ impl Events for UiEvents {
 // ---- UI actions ----------------------------------------------------------
 
 enum Action {
+    Updater(updater::Choice),
     Select(u64),
     CloseDetails,
     Install(u64, Option<String>),
@@ -373,6 +377,9 @@ pub struct GogglesApp {
     toasts: Vec<Toast>,
     actions: Vec<Action>,
     top_widths: TopWidths,
+    updater: Updater,
+    /// The updated Goggles has started and waits for this one to quit.
+    replaced: bool,
 }
 
 fn s(e: impl std::fmt::Display) -> String {
@@ -392,7 +399,16 @@ impl GogglesApp {
             waker: waker.clone(),
         });
         let core = Goggles::new(paths, events).map_err(|e| e.to_string())?;
+        let updater = Updater::new(Arc::clone(&core), {
+            let (tx, waker) = (tx.clone(), waker.clone());
+            Arc::new(move |e| {
+                let _ = tx.send(Msg::Updater(e));
+                waker.wake();
+            })
+        });
         let mut app = GogglesApp {
+            updater,
+            replaced: false,
             settings: core.settings(),
             caps: core.capabilities(),
             core,
@@ -609,6 +625,9 @@ impl GogglesApp {
             self.waker.wait();
             self.drain_messages();
             self.apply_actions();
+            if self.replaced {
+                return false;
+            }
             match self.commands.try_iter().last() {
                 Some(Command::Show) => return true,
                 Some(Command::Quit) => return false,
@@ -619,6 +638,10 @@ impl GogglesApp {
 
     /// Tray commands while a window is open.
     fn window_commands(&mut self, ctx: &egui::Context) {
+        if self.replaced {
+            self.close_window(ctx, AfterClose::Quit);
+            return;
+        }
         let Some(command) = self.commands.try_iter().last() else {
             return;
         };
@@ -794,6 +817,10 @@ impl GogglesApp {
                             Err(e) => Fetch::Failed(e),
                         };
                     }
+                }
+                Msg::Updater(e) => {
+                    let effect = self.updater.event(e);
+                    self.updater_effect(effect);
                 }
                 Msg::GeReleases(r) => {
                     self.ge_releases = match r {
@@ -1018,6 +1045,32 @@ impl GogglesApp {
 
     // ---- actions ---------------------------------------------------------
 
+    fn updater_effect(&mut self, effect: updater::Effect) {
+        use updater::Effect;
+        match effect {
+            Effect::None => {}
+            Effect::Toast(text, error) => self.toast(text, error),
+            Effect::OpenPage(url) => open_external(url.as_ref(), &mut self.toasts),
+            Effect::Quit => self.replaced = true,
+        }
+    }
+
+    /// What a restart of Goggles would interrupt.
+    fn restart_blocker(&self) -> Option<&'static str> {
+        if self.games.iter().any(|g| g.running) {
+            Some("Close your game first, then restart Goggles.")
+        } else if !(self.jobs.is_empty()
+            && self.extra_jobs.is_empty()
+            && self.proton_jobs.is_empty())
+        {
+            Some("Goggles can restart once the downloads are done.")
+        } else if self.cloud.values().any(|c| c.syncing) {
+            Some("Goggles can restart once your saves are synced.")
+        } else {
+            None
+        }
+    }
+
     fn apply_actions(&mut self) {
         for action in std::mem::take(&mut self.actions) {
             match action {
@@ -1035,6 +1088,10 @@ impl GogglesApp {
                     }
                 }
                 Action::CloseDetails => self.selected = None,
+                Action::Updater(c) => {
+                    let effect = self.updater.choose(c);
+                    self.updater_effect(effect);
+                }
                 Action::Install(id, installer) => {
                     if let Err(e) = self.core.install(id, installer) {
                         self.toast(e.to_string(), true);
@@ -1568,6 +1625,9 @@ impl GogglesApp {
         {
             self.watch_store();
             open_external(STORE_URL.as_ref(), &mut self.toasts);
+        }
+        if let Some(c) = self.updater.button(ui) {
+            self.actions.push(Action::Updater(c));
         }
     }
 
@@ -3120,6 +3180,24 @@ impl GogglesApp {
                     }
                     ui.end_row();
 
+                    ui.label("Goggles updates").on_hover_text(
+                        "Asks GitHub once a day whether there's a newer Goggles. Nothing is installed until you say so.",
+                    );
+                    ui.horizontal(|ui| {
+                        let mut check = st.check_updates;
+                        if ui.checkbox(&mut check, "Look for new versions").changed() {
+                            self.actions.push(Action::Patch(SettingsPatch {
+                                check_updates: Some(check),
+                                ..Default::default()
+                            }));
+                        }
+                        let now = ui.add_enabled(!self.updater.checking(), row_button("Check now"));
+                        if now.clicked() {
+                            self.actions.push(Action::Updater(updater::Choice::CheckNow));
+                        }
+                    });
+                    ui.end_row();
+
                     ui.label("Require checksums");
                     let mut req = st.require_checksums;
                     if ui
@@ -3526,6 +3604,10 @@ impl GogglesApp {
         }
         self.login_modal(&ctx);
         self.conflict_modal(&ctx);
+        let blocker = self.restart_blocker();
+        if let Some(c) = self.updater.dialog(&ctx, blocker) {
+            self.actions.push(Action::Updater(c));
+        }
         self.toasts(&ctx);
 
         self.apply_actions();
@@ -3678,7 +3760,7 @@ fn panel_scroll(ui: &mut egui::Ui, id: u64, add: impl FnOnce(&mut egui::Ui)) {
 
 /// A compact button for list rows (extras, Proton builds, downloads):
 /// smaller than the main actions but with room around its icon.
-fn row_button<'a>(content: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+pub fn row_button<'a>(content: impl Into<egui::WidgetText>) -> egui::Button<'a> {
     egui::Button::new(content).min_size(vec2(30.0, 26.0))
 }
 
@@ -4290,7 +4372,7 @@ fn job_numbers(ui: &mut egui::Ui, job: &JobProgress) {
     }
 }
 
-fn accent_button(glyph: &str, text: &str, color: Color32) -> egui::Button<'static> {
+pub fn accent_button(glyph: &str, text: &str, color: Color32) -> egui::Button<'static> {
     egui::Button::new(ic::styled(glyph, text, ic::BODY, Color32::WHITE))
         .fill(color.gamma_multiply(0.85))
         .min_size(vec2(0.0, 34.0))

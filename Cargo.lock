@@ -1886,6 +1886,7 @@ dependencies = [
 name = "goggles-core"
 version = "0.2.1"
 dependencies = [
+ "aws-lc-rs",
  "directories",
  "flate2",
  "futures-util",

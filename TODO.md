@@ -70,7 +70,10 @@ Other channels:
       the outdated v0.1.0 draft deleted (the user's empty "Initial Release" on v0.1.0 kept).
       packaging/aur/ bumped to 0.2.0 (checksum of the tag tarball; test-built with makepkg)
 - [ ] Upload packaging/aur/ to the AUR (user needs an AUR account + SSH key)
-- [ ] AppImage zsync update info (optional)
+- [ ] **Self-update** (2026-12-29, for 0.3.0; docs/RELEASING.md): Update button, notes, Flatpak via its
+      portal from GitHub Pages (GPG), AppImage via a signed manifest (Ed25519). Built and tested
+      locally. To do: user runs `scripts/setup-update-keys.sh` and commits the public keys **before**
+      tagging 0.3.0; first real update is 0.3.0 -> the next release. <=0.2.1 update by hand once
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)
 

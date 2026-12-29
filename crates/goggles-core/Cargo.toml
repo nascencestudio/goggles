@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# What rustls already uses; checks the signature of Goggles' own updates.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 directories = "6.0.0"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 futures-util = "0.3.34"

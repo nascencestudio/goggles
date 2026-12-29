@@ -6,6 +6,7 @@ mod clipboard_watch;
 mod icons;
 mod theme;
 mod tray;
+mod updater;
 mod wake;
 
 use std::sync::Arc;
@@ -43,6 +44,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         waker: waker.clone(),
     };
     let tray = tray::Tray::default();
+    if std::env::args_os().any(|a| a == goggles_core::selfupdate::RESTARTED_ARG) {
+        runtime.block_on(tray::wait_for_exit());
+    }
     match runtime.block_on(tray::claim(to_ui.clone())) {
         Ok(tray::Claim::Ours(conn)) => {
             tokio::spawn(tray::run(conn, to_ui, tray.clone()));

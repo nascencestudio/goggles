@@ -4,9 +4,12 @@
 # by hand. Run it from the Actions tab (workflow_dispatch) to build the files
 # as downloadable artifacts without making a release.
 #
-# Hardening: only the final job can write, and only to releases; no secrets
-# beyond the automatic token; no caches (release files are built from clean);
-# third-party code pinned by commit SHA, image digest or checksum.
+# Publishing the draft starts publish.yml, which offers it to installed copies.
+#
+# Hardening: only the final job can write, and only to releases; only the
+# `sign` job sees a secret, and it builds nothing; no caches (release files
+# are built from clean); third-party code pinned by commit SHA, image digest
+# or checksum.
 name: Release
 
 on:
@@ -98,7 +101,62 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: flatpak
+          name: unsigned-flatpak
+          path: dist/*.flatpak
+          if-no-files-found: error
+          retention-days: 14
+
+  # Signs the Flatpak and tells it where its updates come from. Separate from
+  # the build, so nothing that's compiled runs next to the key.
+  sign:
+    if: github.ref_type == 'tag'
+    needs: [version, flatpak]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-flatpak
+          path: unsigned
+
+      - name: Sign
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GPG_KEY: ${{ secrets.FLATPAK_GPG_KEY }}
+        run: |
+          set -eu
+          file="Goggles-${VERSION}-x86_64.flatpak"
+          mkdir dist
+          if [ ! -f packaging/flatpak/update-key.gpg ]; then
+            echo "::warning::No update key yet (docs/RELEASING.md): this Flatpak can't update itself"
+            mv "unsigned/${file}" dist/
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak ostree
+          export GNUPGHOME="$(mktemp -d)"
+          printf '%s\n' "${GPG_KEY}" | gpg --batch --quiet --import
+          # The key everyone's copy will check against.
+          key=$(gpg --show-keys --with-colons packaging/flatpak/update-key.gpg | awk -F: '/^fpr/{print $10; exit}')
+          ostree init --mode=archive --repo=repo
+          flatpak build-import-bundle --gpg-sign="${key}" --gpg-homedir="${GNUPGHOME}" \
+            repo "unsigned/${file}"
+          flatpak build-bundle \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            --repo-url=https://nascencestudio.github.io/goggles/repo/ \
+            --gpg-keys=packaging/flatpak/update-key.gpg \
+            repo "dist/${file}" "${APP_ID}"
+          gpgconf --kill all
+          rm -rf "${GNUPGHOME}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-flatpak
           path: dist/*.flatpak
           if-no-files-found: error
           retention-days: 14
@@ -182,14 +240,14 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: appimage
+          name: release-appimage
           path: dist/*.AppImage
           if-no-files-found: error
           retention-days: 14
 
   release:
     if: github.ref_type == 'tag'
-    needs: [version, flatpak, appimage]
+    needs: [version, sign, appimage]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -199,6 +257,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: release-*
           path: dist
           merge-multiple: true
 
@@ -225,6 +284,8 @@ jobs:
         run: |
           cat > notes.md <<EOF
           ## Install
+
+          Already have Goggles 0.3.0 or newer? Use its **Update** button.
 
           **Flatpak** (recommended: includes everything needed for Windows and DOS games):
 

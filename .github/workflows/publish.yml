@@ -1,0 +1,162 @@
+# Offers a published release to the copies people have installed. Runs when a
+# draft release is published by hand (release.yml makes the draft), and does
+# nothing until the update keys exist (docs/RELEASING.md).
+#
+# - Flatpak: the release's own bundle becomes the update repository on GitHub
+#   Pages, with a signed summary.
+# - AppImage: a small signed manifest, added to the release, vouches for the
+#   file. It comes last: Goggles only offers to install a version that has it.
+#
+# To run it again: gh workflow run publish.yml --ref vX.Y.Z
+name: Publish updates
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  APP_ID: io.github.nascencestudio.Goggles
+  SITE: https://nascencestudio.github.io/goggles
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  check:
+    if: github.ref_type == 'tag' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ready: ${{ steps.keys.outputs.ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Update keys
+        id: keys
+        run: |
+          if [ -f packaging/flatpak/update-key.gpg ] &&
+             grep -qE '^[0-9a-f]{64}$' crates/goggles-core/update-key.pub; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No update keys yet (docs/RELEASING.md): nothing published"
+          fi
+
+      # Never offer an older version than the newest one, and only files
+      # release.yml built from this tag.
+      - name: The latest release, untouched since it was built
+        if: steps.keys.outputs.ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          [ "$(gh release view --json tagName --jq .tagName)" = "${TAG}" ]
+          gh release download "${TAG}" --dir dist \
+            --pattern '*.flatpak' --pattern '*.AppImage' --pattern SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS)
+          for f in dist/*.flatpak dist/*.AppImage; do
+            gh attestation verify "$f" --repo "${GH_REPO}" --source-ref "refs/tags/${TAG}" \
+              --signer-workflow "${GH_REPO}/.github/workflows/release.yml"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.keys.outputs.ready
+        with:
+          name: checked
+          path: dist
+          if-no-files-found: error
+          retention-days: 3
+
+  site:
+    needs: check
+    if: needs.check.outputs.ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checked
+          path: dist
+
+      - name: Update repository
+        env:
+          GPG_KEY: ${{ secrets.FLATPAK_GPG_KEY }}
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak ostree
+          export GNUPGHOME="$(mktemp -d)"
+          printf '%s\n' "${GPG_KEY}" | gpg --batch --quiet --import
+          packaging/flatpak/make-site.sh dist/*.flatpak site "${SITE}"
+          gpgconf --kill all
+          rm -rf "${GNUPGHOME}"
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    needs: site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deploy
+
+      # Pages caches each file for 10 minutes; until then someone could get
+      # an old summary with a new signature, which Flatpak refuses.
+      - name: Wait for caches to expire
+        run: sleep 660
+
+  announce:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: signing
+    permissions:
+      contents: write   # add the manifest to the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checked
+          path: dist
+
+      - name: Signed manifest
+        env:
+          UPDATE_KEY: ${{ secrets.APPIMAGE_KEY }}
+        run: |
+          set -eu
+          umask 077
+          printf '%s\n' "${UPDATE_KEY}" > "${RUNNER_TEMP}/key.pem"
+          scripts/sign-update.sh "${TAG#v}" dist "${RUNNER_TEMP}/key.pem"
+          rm "${RUNNER_TEMP}/key.pem"
+
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${TAG}" --clobber \
+            dist/goggles-update.json dist/goggles-update.json.sig
