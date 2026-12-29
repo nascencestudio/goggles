@@ -253,7 +253,7 @@ pub fn nwjs_binary(dir: &Path) -> Option<PathBuf> {
 
 /// The program GOG's `start.sh` runs from the game folder: its `./"Name"`
 /// (or `./Name`) line. Only a plain file name counts.
-fn start_sh_binary(script: &str) -> Option<&str> {
+pub(crate) fn start_sh_binary(script: &str) -> Option<&str> {
     script.lines().find_map(|line| {
         let rest = line.trim().strip_prefix("./")?;
         let name = match rest.strip_prefix('"') {

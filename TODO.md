@@ -147,6 +147,13 @@ Housekeeping:
       Pentium). "GOG's DOSBox (original)" stays in the menu. Built in the Flatpak (0.83.1 +
       SDL2_image, iir1, asio, munt, FluidSynth (no drivers), zlib-ng; Flathub's SDL2 patch)
 - [x] Cannon Fodder plays through Goggles with DOSBox Staging (2026-12-19)
+- [x] GOG's other DOSBox layout (Descent, 2026-12-29): start.sh runs `game/PlayGame.sh`, which starts
+      DOSBox with `-conf ./config/..`. It wasn't recognised, so GOG's DOSBox 0.74 ran (small window,
+      garbled). Now detected too (`dosbox.rs`, `from_inner_script`). Descent plays well
+- [ ] DOS CPU speed had no effect where GOG's conf sets `cycles` (Descent 2 ran too fast, 2026-12-29):
+      while `cycles` has a value, DOSBox Staging drops `cpu_cycles*`. Goggles now blanks it. Automatic:
+      `max` = 486, `auto` = 486 real mode / Pentium protected mode. Checked by DOSBox's title bar.
+      User to test Descent 2; Cannon Fodder and Warcraft (`max`) now really run at 486 speed too
 - [x] Windows-installed GOG DOS games (Warcraft, 2026-12-19): `DOSBOX\\dosbox.exe -conf ..` tasks
       get a "(DOSBox Staging)" variant that Play starts; GOG's stays as "(GOG's DOSBox, via Wine)".
       Also fixed for all Windows games: manifest paths matched case-insensitively, arguments

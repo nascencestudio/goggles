@@ -28,8 +28,10 @@ pub enum Picture {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CpuSpeed {
-    /// GOG's setting, except that "as fast as possible" (`max`) becomes a
-    /// fixed 486-class speed: `max` makes DOSBox lag.
+    /// GOG's setting, except that "as fast as possible" becomes a fixed
+    /// speed, since it makes DOSBox lag and some games run too fast (Descent
+    /// 2): a 486 for `max`; for `auto`, which is only that fast for
+    /// protected-mode programs, a Pentium for those.
     #[default]
     Automatic,
     I386,
@@ -55,15 +57,47 @@ pub struct GogDosbox {
 /// Largest start.sh we read.
 const MAX_SCRIPT: u64 = 64 * 1024;
 
-/// Recognise a GOG DOSBox game by its `start.sh`, which calls
-/// `run_dosbox "<name>.conf" "<name>_single.conf"`. The script is untrusted:
-/// only names that are plain `.conf` files in `dir` are accepted.
+/// Recognise a GOG DOSBox game by its `start.sh`. GOG packs them two ways:
+/// the script calls `run_dosbox "<name>.conf" "<name>_single.conf"`, or it
+/// runs a second script in `game/` that starts DOSBox (Descent).
 pub fn detect(dir: &Path) -> Option<GogDosbox> {
-    let script = dir.join("start.sh");
-    if std::fs::metadata(&script).ok()?.len() > MAX_SCRIPT {
+    let text = read_script(&dir.join("start.sh"))?;
+    from_run_dosbox(dir, &text).or_else(|| from_inner_script(dir, &text))
+}
+
+/// A script's text, if it's a regular file (not a symlink that could point
+/// anywhere) of a sensible size.
+fn read_script(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SCRIPT {
         return None;
     }
-    let text = std::fs::read_to_string(&script).ok()?;
+    std::fs::read_to_string(path).ok()
+}
+
+/// `./"PlayGame.sh"` in `start.sh`, run from `game/`, whose DOSBox line is
+/// `"${CURRENT_DIR}/dosbox/dosbox" "-conf" "./config/x.conf" ...`. DOSBox
+/// starts in `game/`. Each `-conf` must be a regular file inside `dir`.
+fn from_inner_script(dir: &Path, start: &str) -> Option<GogDosbox> {
+    let name = crate::launch::start_sh_binary(start)?;
+    let game = dir.join("game");
+    if !name.ends_with(".sh") || !crate::fsutil::is_strictly_inside(dir, &game) {
+        return None;
+    }
+    let inner = read_script(&game.join(name))?;
+    let args = inner.lines().map(str::trim).find_map(|l| {
+        let mut words = quoted_args(l).into_iter();
+        let program = words.next()?;
+        (l.starts_with('"')
+            && matches!(program, "${CURRENT_DIR}/dosbox/dosbox" | "./dosbox/dosbox"))
+        .then(|| words.map(str::to_owned).collect::<Vec<_>>())
+    })?;
+    from_args(dir, &game, &args)
+}
+
+/// The script is untrusted: only names that are plain `.conf` files in
+/// `dir` are accepted.
+fn from_run_dosbox(dir: &Path, text: &str) -> Option<GogDosbox> {
     let line = text
         .lines()
         .map(str::trim)
@@ -96,6 +130,10 @@ pub fn detect(dir: &Path) -> Option<GogDosbox> {
 /// relative to its working folder `cwd`. Each `-conf` must resolve inside
 /// `dir` to a regular `.conf` file.
 pub fn from_windows(dir: &Path, cwd: &Path, args: &[String]) -> Option<GogDosbox> {
+    from_args(dir, cwd, args)
+}
+
+fn from_args(dir: &Path, cwd: &Path, args: &[String]) -> Option<GogDosbox> {
     if cwd != dir && !crate::fsutil::is_strictly_inside(dir, cwd) {
         return None;
     }
@@ -187,24 +225,24 @@ fn gog_cycles(confs: &[PathBuf]) -> Option<String> {
 pub fn settings(game: &GogDosbox, picture: Picture, cpu: CpuSpeed) -> String {
     let mut out =
         String::from("# Written by Goggles on every launch; loaded after GOG's own files.\n");
-    let fixed = match cpu {
-        CpuSpeed::I386 => Some(CYCLES_386),
-        CpuSpeed::I486 => Some(CYCLES_486),
-        CpuSpeed::Pentium => Some(CYCLES_PENTIUM),
-        CpuSpeed::Automatic => None,
+    // (real mode, protected mode)
+    let speed = match cpu {
+        CpuSpeed::I386 => Some((CYCLES_386, CYCLES_386)),
+        CpuSpeed::I486 => Some((CYCLES_486, CYCLES_486)),
+        CpuSpeed::Pentium => Some((CYCLES_PENTIUM, CYCLES_PENTIUM)),
+        // GOG mostly says `max`; a fixed value is kept as is.
+        CpuSpeed::Automatic => match gog_cycles(&game.confs) {
+            Some(c) if c.starts_with("auto") => Some((CYCLES_486, CYCLES_PENTIUM)),
+            Some(c) if !c.is_empty() && !c.starts_with("max") => None,
+            _ => Some((CYCLES_486, CYCLES_486)),
+        },
     };
-    match fixed {
-        Some(n) => out.push_str(&format!(
-            "[cpu]\ncpu_cycles = {n}\ncpu_cycles_protected = {n}\n"
-        )),
-        None => {
-            // GOG mostly says `max`; a fixed value or a range is kept as is.
-            let max = gog_cycles(&game.confs)
-                .is_none_or(|c| c.starts_with("max") || c.starts_with("auto"));
-            if max {
-                out.push_str(&format!("[cpu]\ncpu_cycles = {CYCLES_486}\n"));
-            }
-        }
+    if let Some((real, protected)) = speed {
+        // `cycles`, which GOG's files set, must be blanked: while it has a
+        // value, DOSBox Staging ignores the two settings that replaced it.
+        out.push_str(&format!(
+            "[cpu]\ncycles =\ncpu_cycles = {real}\ncpu_cycles_protected = {protected}\n"
+        ));
     }
     let shader = match picture {
         Picture::Sharp => "sharp",
@@ -264,6 +302,49 @@ mod tests {
     }
 
     #[test]
+    fn detects_dosbox_behind_a_second_script() {
+        let start = "cd \"${CURRENT_DIR}/game\" \nchmod +x * \n ./\"PlayGame.sh\" \n";
+        let play = |conf: &str| {
+            format!(
+                "#!/bin/bash\ncd \"${{CURRENT_DIR}}\"\n\n\"${{CURRENT_DIR}}/dosbox/dosbox\" \"-conf\" \"./config/a.conf\" \"-conf\" \"{conf}\" \"-noconsole\"\n"
+            )
+        };
+        let tmp = game_dir(start);
+        let dir = tmp.path();
+        // No game folder or script yet.
+        assert_eq!(detect(dir), None);
+        let game = dir.join("game");
+        std::fs::create_dir_all(game.join("config")).unwrap();
+        std::fs::write(dir.join("outside.txt"), "").unwrap();
+        std::fs::write(game.join("config/a.conf"), "").unwrap();
+        std::fs::write(game.join("config/a_single.conf"), "").unwrap();
+        std::fs::write(game.join("PlayGame.sh"), play("./config/a_single.conf")).unwrap();
+        let g = detect(dir).unwrap();
+        assert_eq!(g.cwd, game);
+        assert_eq!(
+            g.confs,
+            [
+                game.join("config/a.conf"),
+                game.join("config/a_single.conf")
+            ]
+        );
+        for bad in [
+            "/etc/x.conf",
+            "../../x.conf",
+            "../outside.txt",
+            "$HOME/x.conf",
+            "./config/missing.conf",
+        ] {
+            std::fs::write(game.join("PlayGame.sh"), play(bad)).unwrap();
+            assert_eq!(detect(dir), None, "{bad}");
+        }
+        // Some other program isn't DOSBox.
+        let other = play("./config/a_single.conf").replace("dosbox/dosbox", "bin/game");
+        std::fs::write(game.join("PlayGame.sh"), other).unwrap();
+        assert_eq!(detect(dir), None);
+    }
+
+    #[test]
     fn rejects_unsafe_conf_names() {
         for bad in [
             "../x.conf",
@@ -300,18 +381,25 @@ mod tests {
         };
         let s = settings(&g, Picture::Sharp, CpuSpeed::Automatic);
         assert!(
-            s.contains("cpu_cycles = 20000") && s.contains("shader = sharp"),
+            s.contains("\ncycles =\ncpu_cycles = 20000\ncpu_cycles_protected = 20000\n")
+                && s.contains("shader = sharp"),
+            "{s}"
+        );
+        std::fs::write(&conf, "[cpu]\ncycles=auto\n").unwrap();
+        let s = settings(&g, Picture::Sharp, CpuSpeed::Automatic);
+        assert!(
+            s.contains("\ncycles =\ncpu_cycles = 20000\ncpu_cycles_protected = 60000\n"),
             "{s}"
         );
         std::fs::write(&conf, "[CPU]\r\ncycles = fixed 8000\r\n").unwrap();
         let s = settings(&g, Picture::Crt, CpuSpeed::Automatic);
         assert!(
-            !s.contains("cpu_cycles") && s.contains("shader = crt-auto"),
+            !s.contains("cycles") && s.contains("shader = crt-auto"),
             "{s}"
         );
         let s = settings(&g, Picture::Smooth, CpuSpeed::I386);
         assert!(
-            s.contains("cpu_cycles = 6000") && s.contains("cpu_cycles_protected = 6000"),
+            s.contains("\ncycles =\ncpu_cycles = 6000\ncpu_cycles_protected = 6000\n"),
             "{s}"
         );
     }

@@ -4219,7 +4219,7 @@ fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
                 }
             })
             .response
-            .on_hover_text("Automatic uses GOG's setting, but a fixed 486 speed where GOG says \"as fast as possible\" (that makes DOSBox lag). Pick another if the game runs too fast or too slow.");
+            .on_hover_text("Automatic uses GOG's setting, but a fixed 486 or Pentium speed where GOG says \"as fast as possible\" (that makes DOSBox lag and some games run too fast). Pick another if the game runs too fast or too slow.");
         ui.end_row();
     });
 }
