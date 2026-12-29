@@ -292,8 +292,8 @@ jobs:
               flatpak install --user Goggles-${VERSION}-x86_64.flatpak
               flatpak run ${APP_ID}
 
-          **AppImage** (just Goggles; uses umu-launcher, innoextract, DOSBox Staging and
-          DevilutionX if they are installed on your system):
+          **AppImage** (just Goggles; uses umu-launcher, innoextract, DOSBox Staging,
+          DevilutionX and Jazz² Resurrection if they are installed on your system):
 
               chmod +x Goggles-${VERSION}-x86_64.AppImage
               ./Goggles-${VERSION}-x86_64.AppImage

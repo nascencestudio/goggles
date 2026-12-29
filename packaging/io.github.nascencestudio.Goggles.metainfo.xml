@@ -71,6 +71,29 @@
   </branding>
 
   <releases>
+    <release version="0.3.0" date="2026-12-29">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>Goggles can update itself: an Update button appears when there's a new version, and
+            shows what changed first</li>
+          <li>Controllers work in DOS games, with ready-made layouts for many of them; "Change
+            buttons…" in a game's options lets you pick the key for each button</li>
+          <li>Jazz Jackrabbit 2 plays with Jazz² Resurrection: controller support, no Proton needed</li>
+          <li>A title bar with the version number</li>
+          <li>"Quit Goggles" in the account menu</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>DOS games with MIDI music, such as Tyrian 2000, played without music</li>
+          <li>Tyrian 2000 and Warcraft kept their saves in the game folder, where GOG's cloud saves
+            never saw them. Saves made with an earlier version are still there: to go on with
+            them, copy them from the game's folder into its "cloud_saves" folder</li>
+          <li>The menus GOG shows before some DOS games had question marks for a frame</li>
+          <li>Jazz Jackrabbit Collection ran in GOG's old DOSBox: a small, garbled window</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-29">
       <description>
         <p>New:</p>

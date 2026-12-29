@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "goggles"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "eframe",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "goggles-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "directories",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "goggles-login"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "goggles-core",
  "tao",
