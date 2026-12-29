@@ -5,8 +5,12 @@ mod app;
 mod clipboard_watch;
 mod icons;
 mod theme;
+mod tray;
+mod wake;
 
 use std::sync::Arc;
+
+use app::AfterClose;
 
 fn main() {
     tracing_subscriber::fmt()
@@ -32,11 +36,45 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _guard = runtime.enter();
     let paths = goggles_core::Paths::discover()?;
 
+    let waker = wake::Waker::default();
+    let (tx, commands) = std::sync::mpsc::channel();
+    let to_ui = tray::Commands {
+        tx,
+        waker: waker.clone(),
+    };
+    let tray = tray::Tray::default();
+    match runtime.block_on(tray::claim(to_ui.clone())) {
+        Ok(tray::Claim::Ours(conn)) => {
+            tokio::spawn(tray::run(conn, to_ui, tray.clone()));
+        }
+        Ok(tray::Claim::AlreadyRunning) => {
+            tracing::info!("Goggles is already running; showing its window");
+            return Ok(());
+        }
+        Err(e) => tracing::warn!("no session bus, so no tray icon: {e}"),
+    }
+
+    let mut app = app::GogglesApp::new(paths, waker, tray, commands)
+        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+    loop {
+        open_window(&mut app)?;
+        match app.window_closed() {
+            AfterClose::Reopen => {}
+            AfterClose::Tray if app.wait_in_tray() => {}
+            AfterClose::Tray | AfterClose::Quit => return Ok(()),
+        }
+    }
+}
+
+/// Show the window until it's closed.
+fn open_window(app: &mut app::GogglesApp) -> eframe::Result {
+    let (size, maximized) = app.window_shape();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Goggles")
             .with_app_id(goggles_core::APP_ID)
-            .with_inner_size([1280.0, 820.0])
+            .with_inner_size(size.unwrap_or(egui::vec2(1280.0, 820.0)))
+            .with_maximized(maximized)
             .with_min_inner_size([880.0, 560.0])
             .with_icon(Arc::new(theme::app_icon())),
         ..Default::default()
@@ -45,9 +83,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "Goggles",
         options,
         Box::new(move |cc| {
+            app.window_opened(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::GogglesApp::new(cc.egui_ctx.clone(), paths)?))
+            Ok(Box::new(app::Window(app)))
         }),
-    )?;
-    Ok(())
+    )
 }

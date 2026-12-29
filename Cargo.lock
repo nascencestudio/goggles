@@ -1871,6 +1871,7 @@ dependencies = [
  "arboard",
  "eframe",
  "egui",
+ "futures-util",
  "goggles-core",
  "image",
  "rfd",
@@ -1878,6 +1879,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "zbus",
 ]
 
 [[package]]

@@ -120,6 +120,9 @@ pub struct Settings {
     /// Show ProtonDB ratings for games that need Proton (asks
     /// protondb.com about each such game opened).
     pub protondb: bool,
+    /// Closing the window leaves Goggles running in the tray (if there is
+    /// one); otherwise it quits.
+    pub close_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -133,6 +136,7 @@ impl Default for Settings {
             require_checksums: false,
             runner: Runner::Auto,
             protondb: true,
+            close_to_tray: true,
         }
     }
 }
@@ -176,6 +180,7 @@ pub struct SettingsPatch {
     pub require_checksums: Option<bool>,
     pub runner: Option<Runner>,
     pub protondb: Option<bool>,
+    pub close_to_tray: Option<bool>,
 }
 
 impl Settings {
@@ -200,6 +205,9 @@ impl Settings {
         }
         if let Some(v) = p.protondb {
             self.protondb = v;
+        }
+        if let Some(v) = p.close_to_tray {
+            self.close_to_tray = v;
         }
         self.clamp();
     }

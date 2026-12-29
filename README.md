@@ -109,6 +109,11 @@ Steam version's, which GOG's build usually matches). ProtonDB sees which of
 those games you open; nothing else is sent, and answers are cached for a day.
 Turn it off in Settings.
 
+Goggles has a tray icon while it runs, and closing the window keeps it there
+(on desktops with a tray), so downloads and cloud saves carry on. Click the
+icon to open the window; quit from its menu or with Ctrl+Q. Settings can make
+closing quit instead. Starting Goggles again shows the one already running.
+
 Not yet: GOG's patch files (updates use full installers), removing a single DLC.
 Goggles is a Linux client; macOS games aren't supported.
 

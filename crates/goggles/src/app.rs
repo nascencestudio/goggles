@@ -29,6 +29,8 @@ use goggles_core::store::{StoreDetails, StoreItem};
 use crate::clipboard_watch;
 use crate::icons as ic;
 use crate::theme::*;
+use crate::tray::{Command, Tray};
+use crate::wake::Waker;
 
 const CARD_MIN_W: f32 = 230.0;
 const GAP: f32 = 16.0;
@@ -79,13 +81,13 @@ enum Msg {
 
 struct UiEvents {
     tx: Sender<Msg>,
-    ctx: egui::Context,
+    waker: Waker,
 }
 
 impl UiEvents {
     fn send(&self, m: Msg) {
         let _ = self.tx.send(m);
-        self.ctx.request_repaint();
+        self.waker.wake();
     }
 }
 
@@ -254,9 +256,32 @@ struct Toast {
     until: Instant,
 }
 
+/// What to do when a window has closed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AfterClose {
+    Quit,
+    /// Open a new window right away: the way to bring Goggles to the front
+    /// on Wayland, where apps can't raise their own window.
+    Reopen,
+    Tray,
+}
+
 pub struct GogglesApp {
     core: Arc<Goggles>,
+    /// The open window's context; an unused one while in the tray.
     ctx: egui::Context,
+    waker: Waker,
+    tray: Tray,
+    commands: Receiver<Command>,
+    /// A window is open (not just the tray icon).
+    window_open: bool,
+    /// What happens once the window has closed, if not the usual.
+    after_close: Option<AfterClose>,
+    /// The last window's size, whether it was maximized, and egui's state
+    /// (scroll positions, ...), for the next one.
+    window_size: Option<Vec2>,
+    window_maximized: bool,
+    window_memory: Option<egui::Memory>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 
@@ -335,20 +360,30 @@ fn s(e: impl std::fmt::Display) -> String {
 
 impl GogglesApp {
     pub fn new(
-        ctx: egui::Context,
         paths: Paths,
+        waker: Waker,
+        tray: Tray,
+        commands: Receiver<Command>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (tx, rx) = channel();
         let events = Arc::new(UiEvents {
             tx: tx.clone(),
-            ctx: ctx.clone(),
+            waker: waker.clone(),
         });
         let core = Goggles::new(paths, events).map_err(|e| e.to_string())?;
         let mut app = GogglesApp {
             settings: core.settings(),
             caps: core.capabilities(),
             core,
-            ctx,
+            ctx: egui::Context::default(),
+            waker,
+            tray,
+            commands,
+            window_open: false,
+            after_close: None,
+            window_size: None,
+            window_maximized: false,
+            window_memory: None,
             tx,
             rx,
             games: Vec::new(),
@@ -410,10 +445,10 @@ impl GogglesApp {
         Fut: std::future::Future<Output = Msg> + Send + 'static,
     {
         let fut = f(Arc::clone(&self.core));
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
         tokio::spawn(async move {
             let _ = tx.send(fut.await);
-            ctx.request_repaint();
+            waker.wake();
         });
     }
 
@@ -501,6 +536,97 @@ impl GogglesApp {
                 }
             }
         });
+    }
+
+    // ---- window and tray -------------------------------------------------
+
+    /// The size the next window should have, and whether it's maximized.
+    pub fn window_shape(&self) -> (Option<Vec2>, bool) {
+        (self.window_size, self.window_maximized)
+    }
+
+    pub fn window_opened(&mut self, ctx: &egui::Context) {
+        if let Some(memory) = self.window_memory.take() {
+            ctx.memory_mut(|m| *m = memory);
+        }
+        self.ctx = ctx.clone();
+        self.window_open = true;
+        self.was_focused = true;
+        self.after_close = None;
+        self.waker.window_opened(ctx.clone());
+    }
+
+    /// The window is gone: drop what belonged to it (cover textures, egui's
+    /// state) and say what comes next.
+    pub fn window_closed(&mut self) -> AfterClose {
+        self.waker.window_closed();
+        self.window_open = false;
+        self.window_memory = Some(self.ctx.memory(Clone::clone));
+        self.covers.clear();
+        self.ctx = egui::Context::default();
+        let next = self.after_close.take().unwrap_or_else(|| {
+            if self.settings.close_to_tray && self.tray.visible() {
+                AfterClose::Tray
+            } else {
+                AfterClose::Quit
+            }
+        });
+        // Nobody is left to finish a sign-in; a code already being
+        // exchanged may still arrive.
+        if next == AfterClose::Tray && matches!(self.login, Login::Waiting { busy: false, .. }) {
+            self.login = Login::Idle;
+        }
+        next
+    }
+
+    /// Without a window: keep handling background work (downloads, games
+    /// ending, cloud saves) until asked to show the window (`true`) or quit.
+    pub fn wait_in_tray(&mut self) -> bool {
+        tracing::info!("window closed; staying in the tray");
+        loop {
+            self.waker.wait();
+            self.drain_messages();
+            self.apply_actions();
+            match self.commands.try_iter().last() {
+                Some(Command::Show) => return true,
+                Some(Command::Quit) => return false,
+                None => {}
+            }
+        }
+    }
+
+    /// Tray commands while a window is open.
+    fn window_commands(&mut self, ctx: &egui::Context) {
+        let Some(command) = self.commands.try_iter().last() else {
+            return;
+        };
+        match command {
+            Command::Quit => self.close_window(ctx, AfterClose::Quit),
+            Command::Show if ctx.input(|i| i.viewport().focused) == Some(true) => {}
+            Command::Show if on_wayland() => self.close_window(ctx, AfterClose::Reopen),
+            Command::Show => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+    }
+
+    fn close_window(&mut self, ctx: &egui::Context, then: AfterClose) {
+        self.after_close = Some(then);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn remember_window(&mut self, ctx: &egui::Context) {
+        let (rect, maximized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.maximized)
+        });
+        self.window_maximized = maximized.unwrap_or(false);
+        if !self.window_maximized {
+            // On Wayland windows have no known position, so no rect either.
+            let size = rect.map_or_else(|| ctx.content_rect().size(), |r| r.size());
+            self.window_size = Some(size);
+        }
     }
 
     // ---- message handling ----------------------------------------------
@@ -841,6 +967,10 @@ impl GogglesApp {
                     };
                     self.details.insert(id, st);
                 }
+                // Asked for again when a window needs it.
+                Msg::Cover(id, _) if !self.window_open => {
+                    self.covers.remove(&id);
+                }
                 Msg::Cover(id, img) => {
                     let c = match img {
                         Some(img) => Cover::Ready(
@@ -987,7 +1117,7 @@ impl GogglesApp {
                     let cancel = CancellationToken::new();
                     self.proton_jobs
                         .insert(rel.folder.clone(), (0, rel.size, cancel.clone()));
-                    let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                    let (tx, waker) = (self.tx.clone(), self.waker.clone());
                     self.spawn(move |core| async move {
                         let folder = rel.folder.clone();
                         // A message per whole percent, not per network chunk.
@@ -996,7 +1126,7 @@ impl GogglesApp {
                             let pct = done * 100 / total.max(1);
                             if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
                                 let _ = tx.send(Msg::ProtonProgress(folder.clone(), done, total));
-                                ctx.request_repaint();
+                                waker.wake();
                             }
                         };
                         let r = core.install_proton(&rel, progress, cancel).await.map_err(s);
@@ -1216,10 +1346,10 @@ impl GogglesApp {
 
     fn watch_clipboard(&self) -> Option<clipboard_watch::Watch> {
         let tx = self.tx.clone();
-        let ctx = self.ctx.clone();
+        let waker = self.waker.clone();
         clipboard_watch::start(move |url| {
             let _ = tx.send(Msg::LoginUrl(url));
-            ctx.request_repaint();
+            waker.wake();
         })
     }
 
@@ -2919,6 +3049,18 @@ impl GogglesApp {
                     }
                     ui.end_row();
 
+                    ui.label("When closed").on_hover_text(
+                        "Goggles stays in the system tray: downloads and cloud saves carry on, and a click on the icon opens it again. Quit from the icon's menu or with Ctrl+Q. On desktops without a tray, closing always quits.",
+                    );
+                    let mut keep = st.close_to_tray;
+                    if ui.checkbox(&mut keep, "Keep running in the tray").changed() {
+                        self.actions.push(Action::Patch(SettingsPatch {
+                            close_to_tray: Some(keep),
+                            ..Default::default()
+                        }));
+                    }
+                    ui.end_row();
+
                     ui.label("Require checksums");
                     let mut req = st.require_checksums;
                     if ui
@@ -3230,6 +3372,9 @@ impl GogglesApp {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Q)) {
+            self.close_window(ctx, AfterClose::Quit);
+        }
         let (find, refresh, esc, slash) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
@@ -3264,11 +3409,32 @@ impl GogglesApp {
     }
 }
 
-impl eframe::App for GogglesApp {
+/// One window onto the app, which outlives it.
+pub struct Window<'a>(pub &'a mut GogglesApp);
+
+impl eframe::App for Window<'_> {
+    /// Also runs while the window is minimized or covered.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.0.drain_messages();
+        self.0.window_commands(ctx);
+    }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.0.frame(ui);
+    }
+}
+
+/// winit's own rule for which display server it uses.
+fn on_wayland() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+}
+
+impl GogglesApp {
+    fn frame(&mut self, ui: &mut egui::Ui) {
         self.frame_no += 1;
         let ctx = ui.ctx().clone();
-        self.drain_messages();
+        self.remember_window(&ctx);
         self.check_purchases_on_focus(&ctx);
         self.keyboard(&ctx);
 

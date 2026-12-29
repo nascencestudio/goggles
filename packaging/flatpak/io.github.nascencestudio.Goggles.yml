@@ -29,6 +29,8 @@ finish-args:
   - --share=network
   # Refresh token lives in the system keyring (Secret Service).
   - --talk-name=org.freedesktop.secrets
+  # Tray icon.
+  - --talk-name=org.kde.StatusNotifierWatcher
   # Host folders Goggles can see: where games are installed. ~/Games by
   # default, or another drive (udisks mounts under /run/media; fstab ones
   # usually under /mnt or /media). Nothing else in your home folder.

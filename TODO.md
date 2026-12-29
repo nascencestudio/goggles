@@ -111,6 +111,12 @@ Housekeeping:
       links to the ProtonDB page. Public, no cookies, cached a day on disk (cache/protondb.json).
       On by default; Settings > "ProtonDB ratings" turns it off
 
+- [x] Tray icon (2026-12-29): StatusNotifierItem + menu written on zbus 5 (`tray.rs`; ksni needs
+      zbus 6). Closing keeps Goggles in the tray if there is one (Settings > "When closed").
+      Wayland can't hide windows, so the window is really closed and a new one opened over the
+      same app state; `wake.rs` wakes the UI either way. One running copy, by D-Bus name;
+      a second launch shows the first. Works in the Flatpak (2026-12-29)
+
 ## Small polish
 - [x] Launch menu next to Play: every launchable task from the GOG manifest (skip launchers,
       start expansions directly, e.g. Diablo / Hellfire)
