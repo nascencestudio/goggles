@@ -162,6 +162,9 @@ pub struct InstalledGame {
     pub installed_at: u64,
     #[serde(default)]
     pub options: GameOptions,
+    /// DOS games: the user's keys for a gamepad, if they changed any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dos_keys: Option<gamepad::KeyMap>,
     /// Cover image base and description, kept so installed games still look
     /// right when signed out. Refreshed from GOG while signed in.
     #[serde(default)]
@@ -276,6 +279,15 @@ pub struct InstalledView {
     pub proton: proton::ProtonChoice,
     /// A newer version GOG offers, if the last check found one.
     pub update: Option<GameUpdate>,
+}
+
+/// What a gamepad's controls press in a DOS game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DosKeys {
+    pub keys: gamepad::KeyMap,
+    pub default: gamepad::KeyMap,
+    /// The default is a layout made for this game, not the general one.
+    pub ready: bool,
 }
 
 /// A newer version of an installed game.
@@ -1014,6 +1026,7 @@ impl Goggles {
             size,
             installed_at: auth::now(),
             options: GameOptions::default(),
+            dos_keys: None,
             image: read(&self.library)
                 .games
                 .iter()
@@ -1649,6 +1662,7 @@ impl Goggles {
         let own = launch::OwnFiles {
             data_dir: &self.paths.data_dir,
             id,
+            dos_keys: record.dos_keys.as_ref(),
         };
         let spec = match record.os.as_str() {
             "linux" => launch::linux_spec(&record.path, task, record.options, own)?,
@@ -2078,6 +2092,39 @@ impl Goggles {
         Ok(())
     }
 
+    /// What a gamepad's controls press in a DOS game. Reads a few files.
+    pub fn dos_keys(&self, id: u64) -> Option<DosKeys> {
+        let record = lock(&self.installed).games.get(&id).cloned()?;
+        let programs = launch::dos_programs(&record.path, id, record.os != "linux");
+        let (default, ready) = gamepad::default_keys(dosbox::staging()?, id, &programs);
+        Some(DosKeys {
+            keys: record.dos_keys.unwrap_or_else(|| default.clone()),
+            default,
+            ready,
+        })
+    }
+
+    /// Change what a gamepad's controls press in a DOS game, from its next
+    /// launch; `None` for the default. Replaces changes made in DOSBox.
+    pub fn set_dos_keys(&self, id: u64, keys: Option<gamepad::KeyMap>) -> Result<()> {
+        {
+            let mut db = lock(&self.installed);
+            let game = db
+                .games
+                .get_mut(&id)
+                .ok_or_else(|| Error::NotFound("installed game".into()))?;
+            // They wouldn't do anything with a joystick.
+            if game.options.dos_controller == gamepad::Controller::Joystick {
+                game.options.dos_controller = gamepad::Controller::Keys;
+            }
+            game.dos_keys = keys;
+            fsutil::save_json(&self.paths.installed_file(), &*db)?;
+        }
+        gamepad::forget_mapper_files(&self.paths.data_dir.join("dosbox"), id)?;
+        self.events.library_changed();
+        Ok(())
+    }
+
     /// Choose the Proton a Windows game runs with, from its next launch.
     pub fn set_game_proton(&self, id: u64, choice: proton::ProtonChoice) -> Result<()> {
         if let proton::ProtonChoice::Build(name) = &choice
@@ -2434,6 +2481,7 @@ mod tests {
             size: 0,
             installed_at: 0,
             options: GameOptions::default(),
+            dos_keys: None,
             image: String::new(),
             description: String::new(),
             proton: proton::ProtonChoice::default(),
@@ -2485,6 +2533,7 @@ mod tests {
             size: 0,
             installed_at: 0,
             options: GameOptions::default(),
+            dos_keys: None,
             image: String::new(),
             description: String::new(),
             proton: proton::ProtonChoice::default(),

@@ -452,6 +452,21 @@ modules:
       - type: patch
         path: dosbox-staging-fix-sdl2-includes.patch
 
+  # Instruments for FluidSynth: many DOS games play their music over MIDI,
+  # which is silent without them. Free to use and share, also in software.
+  - name: generaluser-gs
+    buildsystem: simple
+    build-commands:
+      - install -Dm644 -t /app/share/goggles GeneralUser-GS.sf2
+      - install -Dm644 -t /app/share/licenses/io.github.nascencestudio.Goggles/generaluser-gs LICENSE.txt
+    sources:
+      - type: file
+        url: https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2
+        sha256: 9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe
+      - type: file
+        url: https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/documentation/LICENSE.txt
+        sha256: 7b32efefdf95ce38a043799f0659853ddc00fbaa14d8c50f0aca16b9b8b405be
+
   - name: goggles
     buildsystem: simple
     build-options:

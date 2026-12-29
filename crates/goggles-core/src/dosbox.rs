@@ -3,8 +3,8 @@
 //! GOG ships these with DOSBox 0.74 on SDL 1.2, whose 'overlay' output is
 //! garbled on modern desktops, which can't go fullscreen reliably and lags.
 //! Goggles runs the same game with DOSBox Staging instead, using GOG's own
-//! `.conf` files unchanged plus a small settings file of its own, loaded
-//! last. Nothing in the game folder is edited.
+//! `.conf` files (or a corrected copy, see [`readable`]) plus a small settings
+//! file of its own, loaded last. Nothing in the game folder is edited.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -59,8 +59,8 @@ pub struct GogDosbox {
 const MAX_SCRIPT: u64 = 64 * 1024;
 
 /// Recognise a GOG DOSBox game by its `start.sh`. GOG packs them two ways:
-/// the script calls `run_dosbox "<name>.conf" "<name>_single.conf"`, or it
-/// runs a second script in `game/` that starts DOSBox (Descent).
+/// the script calls `run_dosbox "<name>.conf" "<name>_single.conf"` (some
+/// after a `cd game`, like Jazz Jackrabbit), or it runs a second script in `game/` that starts DOSBox (Descent).
 pub fn detect(dir: &Path) -> Option<GogDosbox> {
     let text = read_script(&dir.join("start.sh"))?;
     from_run_dosbox(dir, &text).or_else(|| from_inner_script(dir, &text))
@@ -96,13 +96,35 @@ fn from_inner_script(dir: &Path, start: &str) -> Option<GogDosbox> {
     from_args(dir, &game, &args)
 }
 
+/// The folder a script is in after `lines`, started in `dir`. As in the
+/// shell, a `cd` to a folder that doesn't exist changes nothing (Jazz
+/// Jackrabbit has `cd game`, then `cd game/dosbox`). Never leaves `dir`.
+fn folder_after<'a>(dir: &Path, lines: impl Iterator<Item = &'a str>) -> PathBuf {
+    let mut cwd = dir.to_path_buf();
+    for to in lines.filter_map(|l| l.trim().strip_prefix("cd ")) {
+        let to = to.trim().trim_matches('"');
+        let (from, to) = match to.strip_prefix("${CURRENT_DIR}") {
+            Some(rest) => (dir.to_path_buf(), rest.trim_start_matches('/')),
+            None => (cwd.clone(), to),
+        };
+        if to.is_empty() {
+            cwd = from;
+        } else if let Some(path) = crate::fsutil::resolve_relative(dir, &from, to)
+            && path.is_dir()
+            && crate::fsutil::is_strictly_inside(dir, &path)
+        {
+            cwd = path;
+        }
+    }
+    cwd
+}
+
 /// The script is untrusted: only names that are plain `.conf` files in
-/// `dir` are accepted.
+/// `dir`, or the folder in it the script changes to, are accepted.
 fn from_run_dosbox(dir: &Path, text: &str) -> Option<GogDosbox> {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("run_dosbox ") || l.starts_with("run_dosbox\t"))?;
+    let calls = |l: &str| l.starts_with("run_dosbox ") || l.starts_with("run_dosbox\t");
+    let line = text.lines().map(str::trim).find(|l| calls(l))?;
+    let cwd = folder_after(dir, text.lines().take_while(|l| !calls(l.trim())));
     let mut confs = Vec::new();
     for name in quoted_args(line) {
         let ok = !name.is_empty()
@@ -113,17 +135,14 @@ fn from_run_dosbox(dir: &Path, text: &str) -> Option<GogDosbox> {
         if !ok {
             return None;
         }
-        let path = dir.join(name);
+        let path = cwd.join(name);
         // A regular file, not a symlink that could point anywhere.
         if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             return None;
         }
         confs.push(path);
     }
-    (!confs.is_empty() && confs.len() <= 4).then(|| GogDosbox {
-        confs,
-        cwd: dir.to_path_buf(),
-    })
+    (!confs.is_empty() && confs.len() <= 4).then_some(GogDosbox { confs, cwd })
 }
 
 /// A Windows-installed GOG DOS game: the arguments of its
@@ -199,21 +218,140 @@ fn is_staging(program: &Path) -> bool {
         })
 }
 
-/// The `[cpu] cycles` value the game's own configs set (the last one wins,
-/// as in DOSBox), lowercased.
-fn gog_cycles(confs: &[PathBuf]) -> Option<String> {
+/// A General MIDI instrument set for DOSBox's software synthesizer. Many DOS
+/// games play their music over MIDI, and a Linux desktop has nothing that
+/// would turn that into sound. The Flatpak brings one; else the usual places
+/// of distributions are tried. Looked up once.
+pub fn soundfont() -> Option<&'static Path> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let bundled = std::env::current_exe().ok().and_then(|exe| {
+                Some(
+                    exe.parent()?
+                        .parent()?
+                        .join("share/goggles/GeneralUser-GS.sf2"),
+                )
+            });
+            let system = [
+                "soundfonts/default.sf2",
+                "soundfonts/FluidR3_GM.sf2",
+                "sounds/sf2/default-GM.sf2",
+                "sounds/sf2/FluidR3_GM.sf2",
+                "sounds/sf2/TimGM6mb.sf2",
+            ]
+            .map(|f| Path::new("/usr/share").join(f));
+            bundled.into_iter().chain(system).find(|f| f.is_file())
+        })
+        .as_deref()
+}
+
+/// Largest `.conf` file that gets corrected.
+const MAX_CONF: u64 = 1024 * 1024;
+
+/// The upper half of code page 437, the character set of DOS.
+const CP437: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐\
+                     └┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+
+fn from_cp437(bytes: &[u8]) -> String {
+    let upper: Vec<char> = CP437.chars().collect();
+    bytes
+        .iter()
+        .map(|b| match b.checked_sub(0x80) {
+            None => char::from(*b),
+            Some(i) => upper.get(usize::from(i)).copied().unwrap_or('?'),
+        })
+        .collect()
+}
+
+/// A `mount` command whose folder is written with backslashes, with slashes
+/// instead (and names as they are on disk). `None` for any other line, and if
+/// the folder doesn't exist in the game's folder `root`.
+fn mount_with_slashes(line: &str, root: &Path, cwd: &Path) -> Option<String> {
+    let command = line.trim_start().trim_start_matches('@');
+    let start = &line[..line.len() - command.len()];
+    let (mount, rest) = command.split_once([' ', '\t'])?;
+    let (drive, rest) = rest.trim_start().split_once([' ', '\t'])?;
+    if !mount.eq_ignore_ascii_case("mount") || drive.starts_with('-') {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let (path, options) = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => rest.split_at(rest.find([' ', '\t', '\r']).unwrap_or(rest.len())),
+    };
+    if !path.contains('\\') {
+        return None;
+    }
+    let on_disk = crate::fsutil::resolve_relative(root, cwd, path)?;
+    if !on_disk.is_dir() || !crate::fsutil::is_strictly_inside(root, &on_disk) {
+        return None;
+    }
+    // Still relative, as GOG has it: an overlay must be if its drive is.
+    let mut parts: Vec<&str> = path
+        .split(['\\', '/'])
+        .filter(|p| !matches!(*p, "" | "."))
+        .collect();
+    let up = parts.iter().take_while(|p| **p == "..").count();
+    let names = parts.split_off(up);
+    if names.contains(&"..") {
+        return None;
+    }
+    let on_disk: Vec<&str> = on_disk.iter().map(|p| p.to_str()).collect::<Option<_>>()?;
+    parts.extend(on_disk.get(on_disk.len().checked_sub(names.len())?..)?);
+    let path = parts.join("/");
+    Some(format!("{start}{mount} {drive} \"{path}\"{options}"))
+}
+
+/// `game` with its `.conf` files as DOSBox Staging can read them; those that
+/// need a change are copied to Goggles' own folder `own`.
+///
+/// - Text is UTF-8 there, but GOG draws its menus in the DOS character set:
+///   every line of the frame would be a "?".
+/// - `mount` takes backslashes for part of the name. GOG has
+///   `mount C "..\cloud_saves" -t overlay` in some games, to keep saves apart
+///   from the game for its cloud; without it they'd never get there.
+pub fn readable(
+    mut game: GogDosbox,
+    root: &Path,
+    own: &Path,
+    id: u64,
+) -> crate::error::Result<GogDosbox> {
+    for (i, conf) in game.confs.iter_mut().enumerate() {
+        if std::fs::metadata(&*conf)?.len() > MAX_CONF {
+            continue;
+        }
+        let bytes = std::fs::read(&*conf)?;
+        let text = String::from_utf8(bytes.clone()).unwrap_or_else(|_| from_cp437(&bytes));
+        let text: String = text
+            .split_inclusive('\n')
+            .map(|l| mount_with_slashes(l, root, &game.cwd).unwrap_or_else(|| l.to_owned()))
+            .collect();
+        if text.as_bytes() != bytes {
+            let copy = own.join(format!("{id}-gog{}.conf", i + 1));
+            crate::fsutil::write_atomic(&copy, text.as_bytes())?;
+            *conf = copy;
+        }
+    }
+    Ok(game)
+}
+
+/// A value the game's own configs set (the last one wins, as in DOSBox),
+/// lowercased.
+fn gog_value(confs: &[PathBuf], section: &str, key: &str) -> Option<String> {
     let mut value = None;
     for conf in confs {
-        let Ok(text) = std::fs::read_to_string(conf) else {
+        let Ok(bytes) = std::fs::read(conf) else {
             continue;
         };
-        let mut in_cpu = false;
+        let text = String::from_utf8_lossy(&bytes);
+        let mut in_section = false;
         for line in text.lines().map(str::trim) {
-            if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                in_cpu = section.trim().eq_ignore_ascii_case("cpu");
-            } else if in_cpu
-                && let Some((key, v)) = line.split_once('=')
-                && key.trim().eq_ignore_ascii_case("cycles")
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                in_section = name.trim().eq_ignore_ascii_case(section);
+            } else if in_section
+                && let Some((k, v)) = line.split_once('=')
+                && k.trim().eq_ignore_ascii_case(key)
             {
                 value = Some(v.trim().to_ascii_lowercase());
             }
@@ -256,13 +394,14 @@ pub fn programs(confs: &[PathBuf]) -> Vec<String> {
 }
 
 /// Goggles' own settings, loaded after GOG's files. `mapper`: the gamepad
-/// layout, if a gamepad presses keys.
+/// layout, if a gamepad presses keys. `soundfont`: see [`soundfont`].
 pub fn settings(
     game: &GogDosbox,
     picture: Picture,
     cpu: CpuSpeed,
     controller: Controller,
     mapper: Option<&Path>,
+    soundfont: Option<&Path>,
 ) -> String {
     let mut out =
         String::from("# Written by Goggles on every launch; loaded after GOG's own files.\n");
@@ -272,7 +411,7 @@ pub fn settings(
         CpuSpeed::I486 => Some((CYCLES_486, CYCLES_486)),
         CpuSpeed::Pentium => Some((CYCLES_PENTIUM, CYCLES_PENTIUM)),
         // GOG mostly says `max`; a fixed value is kept as is.
-        CpuSpeed::Automatic => match gog_cycles(&game.confs) {
+        CpuSpeed::Automatic => match gog_value(&game.confs, "cpu", "cycles") {
             Some(c) if c.starts_with("auto") => Some((CYCLES_486, CYCLES_PENTIUM)),
             Some(c) if !c.is_empty() && !c.starts_with("max") => None,
             _ => Some((CYCLES_486, CYCLES_486)),
@@ -291,6 +430,20 @@ pub fn settings(
         Picture::Smooth => "bilinear",
     };
     out.push_str(&format!("[render]\nshader = {shader}\n"));
+    // GOG means "whatever Windows has" by `default`. A particular synthesizer
+    // (or none) stays.
+    let midi = gog_value(&game.confs, "midi", "mididevice").unwrap_or_default();
+    if let Some(font) = soundfont
+        && matches!(
+            midi.as_str(),
+            "" | "default" | "auto" | "port" | "win32" | "alsa" | "oss" | "coreaudio" | "coremidi"
+        )
+    {
+        out.push_str(&format!(
+            "[midi]\nmididevice = fluidsynth\n[fluidsynth]\nsoundfont = {}\n",
+            font.display()
+        ));
+    }
     if let Some(m) = mapper {
         out.push_str(&format!(
             "[sdl]\nmapperfile = {}\n[joystick]\njoysticktype = hidden\n",
@@ -345,7 +498,7 @@ mod tests {
             confs: vec![conf],
             cwd: tmp.path().into(),
         };
-        let get = |c, m| settings(&g, Picture::Sharp, CpuSpeed::Automatic, c, m);
+        let get = |c, m| settings(&g, Picture::Sharp, CpuSpeed::Automatic, c, m, None);
         let map = Path::new("/d/5.map");
         let s = get(Controller::Automatic, Some(map));
         assert!(s.contains("mapperfile = /d/5.map\n") && s.contains("joysticktype = hidden\n"));
@@ -377,6 +530,43 @@ mod tests {
                 tmp.path().join("dosboxGame_single.conf")
             ]
         );
+    }
+
+    #[test]
+    fn detects_dosbox_games_in_a_subfolder() {
+        // Jazz Jackrabbit Collection; the second `cd` fails in the shell too.
+        let script = |cd: &str| {
+            format!(
+                "cd \"${{CURRENT_DIR}}\"\nrun_game() {{\n cd {cd}\t\n cd game/dosbox\n chmod +x *\n run_dosbox \"a.conf\" \"b.conf\"\n}}\n"
+            )
+        };
+        let tmp = game_dir(&script("game"));
+        let dir = tmp.path();
+        let game = dir.join("game");
+        std::fs::create_dir_all(game.join("dosbox")).unwrap();
+        assert_eq!(detect(dir), None);
+        for conf in ["a.conf", "b.conf"] {
+            std::fs::write(game.join(conf), "").unwrap();
+        }
+        let expected = Some(GogDosbox {
+            confs: vec![game.join("a.conf"), game.join("b.conf")],
+            cwd: game.clone(),
+        });
+        assert_eq!(detect(dir), expected);
+        std::fs::write(dir.join("start.sh"), script("\"${CURRENT_DIR}/game\"")).unwrap();
+        assert_eq!(detect(dir), expected);
+        // Out of the game folder, directly or through a link.
+        let outside = tempfile::tempdir().unwrap();
+        for conf in ["a.conf", "b.conf"] {
+            std::fs::write(outside.path().join(conf), "").unwrap();
+        }
+        std::os::unix::fs::symlink(outside.path(), dir.join("link")).unwrap();
+        let abs = outside.path().display().to_string();
+        let name = outside.path().file_name().unwrap().to_str().unwrap();
+        for bad in ["link", &abs, &format!("../{name}")] {
+            std::fs::write(dir.join("start.sh"), script(bad)).unwrap();
+            assert_eq!(detect(dir), None, "{bad}");
+        }
     }
 
     #[test]
@@ -463,6 +653,7 @@ mod tests {
             CpuSpeed::Automatic,
             Controller::Automatic,
             None,
+            None,
         );
         assert!(
             s.contains("\ncycles =\ncpu_cycles = 20000\ncpu_cycles_protected = 20000\n")
@@ -476,6 +667,7 @@ mod tests {
             CpuSpeed::Automatic,
             Controller::Automatic,
             None,
+            None,
         );
         assert!(
             s.contains("\ncycles =\ncpu_cycles = 20000\ncpu_cycles_protected = 60000\n"),
@@ -488,6 +680,7 @@ mod tests {
             CpuSpeed::Automatic,
             Controller::Automatic,
             None,
+            None,
         );
         assert!(
             !s.contains("cycles") && s.contains("shader = crt-auto"),
@@ -499,11 +692,84 @@ mod tests {
             CpuSpeed::I386,
             Controller::Automatic,
             None,
+            None,
         );
         assert!(
             s.contains("\ncycles =\ncpu_cycles = 6000\ncpu_cycles_protected = 6000\n"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn midi_music_gets_instruments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conf = tmp.path().join("a.conf");
+        let get = |text: &str, font| {
+            std::fs::write(&conf, text).unwrap();
+            let g = GogDosbox {
+                confs: vec![conf.clone()],
+                cwd: tmp.path().into(),
+            };
+            let auto = CpuSpeed::Automatic;
+            settings(&g, Picture::Sharp, auto, Controller::Automatic, None, font)
+        };
+        let font = Some(Path::new("/s/a b.sf2"));
+        for gog in ["", "[midi]\r\nmididevice=default\r\n"] {
+            let s = get(gog, font);
+            assert!(
+                s.contains("mididevice = fluidsynth\n[fluidsynth]\nsoundfont = /s/a b.sf2\n"),
+                "{s}"
+            );
+            assert!(!get(gog, None).contains("midi"));
+        }
+        for gog in ["none", "mt32"] {
+            assert!(!get(&format!("[midi]\nmididevice={gog}\n"), font).contains("midi"));
+        }
+    }
+
+    #[test]
+    fn corrects_menus_and_folders_in_a_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, own) = (tmp.path().join("game"), tmp.path().join("own"));
+        for d in ["game/DOSBOX", "game/cloud_saves", "game/My Data/x", "own"] {
+            std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+        }
+        let plain = root.join("a.conf");
+        std::fs::write(&plain, "[cpu]\r\ncycles=max\r\n").unwrap();
+        // Tyrian 2000's.
+        let menu = root.join("a_single.conf");
+        let gog = b"[autoexec]\r\nmount C \"..\"\r\n@mount C \"..\\Cloud_Saves\" -t overlay\r\n\
+            MOUNT d ..\\my?data\\X\r\nmount e \"..\\..\\out\"\r\nmount f \"..\\none\"\r\n\
+            mount g \"C:\\x\"\r\nimgmount h \"..\\a.cue\"\r\nECHO \x1b[42m\xc9\xcd\xbb\xff\r\nmount";
+        std::fs::write(&menu, gog).unwrap();
+        let game = GogDosbox {
+            confs: vec![plain.clone(), menu.clone()],
+            cwd: root.join("DOSBOX"),
+        };
+        let g = readable(game.clone(), &root, &own, 5).unwrap();
+        assert_eq!(g.confs, [plain, own.join("5-gog2.conf")]);
+        assert_eq!(
+            std::fs::read_to_string(&g.confs[1]).unwrap(),
+            "[autoexec]\r\nmount C \"..\"\r\n@mount C \"../cloud_saves\" -t overlay\r\n\
+             MOUNT d ..\\my?data\\X\r\nmount e \"..\\..\\out\"\r\nmount f \"..\\none\"\r\n\
+             mount g \"C:\\x\"\r\nimgmount h \"..\\a.cue\"\r\nECHO \x1b[42m╔═╗\u{a0}\r\nmount"
+        );
+        assert_eq!(
+            std::fs::read(&menu).unwrap(),
+            gog,
+            "GOG's file is untouched"
+        );
+
+        let fixed = |l: &str| mount_with_slashes(l, &root, &game.cwd);
+        assert_eq!(
+            fixed("mount d \"..\\my data\\X\\\" -t cdrom\n").unwrap(),
+            "mount d \"../My Data/x\" -t cdrom\n"
+        );
+        assert_eq!(
+            fixed("mount d ..\\CLOUD_SAVES\r\n").unwrap(),
+            "mount d \"../cloud_saves\"\r\n"
+        );
+        assert_eq!(CP437.chars().count(), 128);
     }
 
     #[test]

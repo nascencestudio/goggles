@@ -22,12 +22,14 @@ pub struct LaunchSpec {
     pub env: Vec<(&'static str, std::ffi::OsString)>,
 }
 
-/// Where Goggles keeps its own files about a game: the game's folder is
+/// What Goggles itself keeps about a game, and where: the game's folder is
 /// never written to.
 #[derive(Clone, Copy)]
 pub struct OwnFiles<'a> {
     pub data_dir: &'a Path,
     pub id: u64,
+    /// The user's keys for a gamepad in a DOS game.
+    pub dos_keys: Option<&'a crate::gamepad::KeyMap>,
 }
 
 // ---- native engines for Windows games ----------------------------------
@@ -438,12 +440,13 @@ pub fn linux_spec(
         }
         return native_linux_spec(dir);
     };
-    staging_spec(program, game, options, own)
+    staging_spec(program, dir, game, options, own)
 }
 
 /// GOG's DOS game in DOSBox Staging, with Goggles' settings (written here).
 fn staging_spec(
     program: &Path,
+    root: &Path,
     game: crate::dosbox::GogDosbox,
     options: crate::GameOptions,
     own: OwnFiles<'_>,
@@ -456,6 +459,7 @@ fn staging_spec(
         own.id,
         &crate::dosbox::programs(&game.confs),
         options.dos_controller,
+        own.dos_keys,
         crate::gamepad::connected().as_ref(),
     )
     // A game without its gamepad beats no game.
@@ -463,6 +467,7 @@ fn staging_spec(
         tracing::warn!("game {}: no gamepad layout: {e}", own.id);
         None
     });
+    let game = crate::dosbox::readable(game, root, &dir, own.id)?;
     let settings_file = dir.join(format!("{}.conf", own.id));
     let text = crate::dosbox::settings(
         &game,
@@ -470,6 +475,7 @@ fn staging_spec(
         options.dos_cpu,
         options.dos_controller,
         mapper.as_deref(),
+        crate::dosbox::soundfont(),
     );
     crate::fsutil::write_atomic(&settings_file, text.as_bytes())?;
     let args = crate::dosbox::args(&game, &settings_file)
@@ -603,6 +609,21 @@ fn resolve_task(dir: &Path, task: &PlayTask) -> Result<ResolvedTask> {
     Ok(ResolvedTask { program, cwd, args })
 }
 
+/// The programs an installed DOS game starts (the default task's, for a
+/// Windows install), as [`crate::dosbox::programs`] has them.
+pub fn dos_programs(dir: &Path, id: u64, windows: bool) -> Vec<String> {
+    let game = if windows {
+        read_manifest(dir, id).ok().and_then(|info| {
+            let task = info.play_tasks.get(default_task(&info.play_tasks)?)?;
+            dosbox_game(dir, &resolve_task(dir, task).ok()?)
+        })
+    } else {
+        crate::dosbox::detect(dir)
+    };
+    game.map(|g| crate::dosbox::programs(&g.confs))
+        .unwrap_or_default()
+}
+
 /// GOG's `DOSBOX\dosbox.exe -conf "..\x.conf" …` task as a DOSBox Staging game.
 fn dosbox_game(dir: &Path, task: &ResolvedTask) -> Option<crate::dosbox::GogDosbox> {
     let is_dosbox = task
@@ -695,7 +716,7 @@ pub fn windows_spec(
         && let Some(program) = crate::dosbox::staging()
         && let Some(game) = dosbox_game(dir, &resolved)
     {
-        return staging_spec(program, game, options, own);
+        return staging_spec(program, dir, game, options, own);
     }
     if task.is_some_and(|t| t >= DOSBOX_WIN_BASE) {
         return Err(Error::Launch(
@@ -966,7 +987,11 @@ mod tests {
     use super::*;
 
     fn own(data_dir: &Path) -> OwnFiles<'_> {
-        OwnFiles { data_dir, id: 5 }
+        OwnFiles {
+            data_dir,
+            id: 5,
+            dos_keys: None,
+        }
     }
 
     #[test]

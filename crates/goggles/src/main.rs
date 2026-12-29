@@ -4,6 +4,7 @@
 mod app;
 mod clipboard_watch;
 mod icons;
+mod keymap;
 mod theme;
 mod titlebar;
 mod tray;

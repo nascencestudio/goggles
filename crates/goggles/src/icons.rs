@@ -14,6 +14,7 @@ pub const GAMEPAD: &str = "\u{f11b}";
 pub const GEAR: &str = "\u{f013}";
 pub const HEART: &str = "\u{f004}";
 pub const PLAY: &str = "\u{f04b}";
+pub const POWER: &str = "\u{f011}"; // power-off
 pub const REFRESH: &str = "\u{f021}";
 pub const SEARCH: &str = "\u{f002}";
 pub const SIGN_IN: &str = "\u{f2f6}";

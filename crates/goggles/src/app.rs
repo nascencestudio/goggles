@@ -145,6 +145,10 @@ enum Action {
     /// Launch with a specific play task from the game's manifest.
     LaunchTask(u64, usize),
     SetGameOptions(u64, goggles_core::GameOptions),
+    /// Open the window for a DOS game's controller buttons.
+    EditDosKeys(u64),
+    /// It was closed.
+    DosKeysDone(u64, crate::keymap::Done),
     SetProton(u64, ProtonChoice),
     LoadGeReleases,
     DownloadProton(GeRelease),
@@ -272,6 +276,22 @@ pub enum AfterClose {
     Tray,
 }
 
+/// A menu button's label: icon, text and a small arrow.
+fn menu_label(icon: &str, text: &str) -> egui::text::LayoutJob {
+    let mut job = ic::label(icon, text);
+    job.append(
+        ic::CHEVRON_DOWN,
+        ic::BODY * 0.6,
+        egui::TextFormat {
+            font_id: FontId::new(ic::BODY * 0.75, ic::family()),
+            color: TEXT_DIM,
+            valign: Align::Center,
+            ..Default::default()
+        },
+    );
+    job
+}
+
 /// The search box's width when the top bar is one row.
 const SEARCH_W: f32 = 260.0;
 
@@ -358,6 +378,7 @@ pub struct GogglesApp {
     extra_jobs: HashMap<(u64, u64), (u64, u64)>,
     cloud: HashMap<u64, CloudUi>,
     conflict: Option<Conflict>,
+    dos_keys: Option<crate::keymap::Editor>,
     wishlist: Fetch<Vec<StoreItem>>,
     /// What's on the wishlist, as GOG last said.
     wish_ids: HashSet<u64>,
@@ -455,6 +476,7 @@ impl GogglesApp {
             extra_jobs: HashMap::new(),
             cloud: HashMap::new(),
             conflict: None,
+            dos_keys: None,
             wishlist: Fetch::NotLoaded,
             wish_ids: HashSet::new(),
             wish_busy: HashSet::new(),
@@ -1177,6 +1199,22 @@ impl GogglesApp {
                         self.toast(e.to_string(), true);
                     }
                 }
+                Action::EditDosKeys(id) => match self.core.dos_keys(id) {
+                    Some(keys) => {
+                        let title = self.game(id).map(|g| g.title.clone()).unwrap_or_default();
+                        let sony = goggles_core::gamepad::connected().is_some_and(|p| p.is_sony());
+                        self.dos_keys = Some(crate::keymap::Editor::new(id, title, keys, sony));
+                    }
+                    None => self.toast("DOSBox Staging isn't available", true),
+                },
+                Action::DosKeysDone(id, done) => {
+                    self.dos_keys = None;
+                    if let crate::keymap::Done::Save(keys) = done
+                        && let Err(e) = self.core.set_dos_keys(id, keys)
+                    {
+                        self.toast(e.to_string(), true);
+                    }
+                }
                 Action::SetProton(id, choice) => {
                     if let Err(e) = self.core.set_game_proton(id, choice) {
                         self.toast(e.to_string(), true);
@@ -1530,29 +1568,31 @@ impl GogglesApp {
     }
 
     /// Account, settings, refresh, downloads and store, from the right.
+    /// The account menu's last entry: really quit, also when closing the
+    /// window would keep Goggles in the tray.
+    fn quit_item(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        let quit = egui::Button::new(ic::label(ic::POWER, "Quit Goggles")).shortcut_text("Ctrl+Q");
+        if ui.add(quit).clicked() {
+            ui.close();
+            let ctx = ui.ctx().clone();
+            self.close_window(&ctx, AfterClose::Quit);
+        }
+    }
+
     fn top_buttons(&mut self, ui: &mut egui::Ui) {
-        // Account: a menu with who you are and sign-out.
+        // Account: a menu with who you are, sign-out and quit.
         // (Settings has its own button; they no longer overlap.)
-        match &self.account {
-            Some(a) => {
-                let name = if a.username.is_empty() {
-                    "Account"
-                } else {
-                    &a.username
-                };
-                let remembered = a.remembered;
-                let mut account_label = ic::label(ic::USER, name);
-                account_label.append(
-                    ic::CHEVRON_DOWN,
-                    ic::BODY * 0.6,
-                    egui::TextFormat {
-                        font_id: FontId::new(ic::BODY * 0.75, ic::family()),
-                        color: TEXT_DIM,
-                        valign: Align::Center,
-                        ..Default::default()
-                    },
-                );
-                ui.menu_button(account_label, |ui| {
+        let account = self
+            .account
+            .as_ref()
+            .map(|a| (a.username.clone(), a.remembered));
+        match account {
+            Some((mut name, remembered)) => {
+                if name.is_empty() {
+                    name = "Account".to_string();
+                }
+                ui.menu_button(menu_label(ic::USER, &name), |ui| {
                     ui.set_min_width(220.0);
                     ui.label(RichText::new(format!("Signed in as {name}")).strong());
                     let note = if remembered {
@@ -1566,12 +1606,21 @@ impl GogglesApp {
                         self.actions.push(Action::Logout);
                         ui.close();
                     }
+                    self.quit_item(ui);
                 });
             }
             None => {
-                if ui.button(ic::label(ic::SIGN_IN, "Sign in")).clicked() {
-                    self.actions.push(Action::Login);
-                }
+                ui.menu_button(menu_label(ic::USER, "Sign in"), |ui| {
+                    ui.set_min_width(180.0);
+                    if ui
+                        .button(ic::label(ic::SIGN_IN, "Sign in to GOG"))
+                        .clicked()
+                    {
+                        self.actions.push(Action::Login);
+                        ui.close();
+                    }
+                    self.quit_item(ui);
+                });
             }
         }
         if ui
@@ -2900,9 +2949,9 @@ impl GogglesApp {
                             ui.checkbox(&mut o.wined3d, "Use WineD3D instead of DXVK")
                                 .on_hover_text("Wine's OpenGL-based Direct3D. Slower, but some old games draw correctly only with it.");
                         }
-                        if is_dos {
-                            dos_options(ui, id, &mut o);
-                        }
+                        if is_dos && dos_options(ui, id, &mut o) {
+                                self.actions.push(Action::EditDosKeys(id));
+}
                         ui.label(RichText::new("Applies from the next launch.").color(TEXT_FAINT).size(11.0));
                         if o != inst.options {
                             self.actions.push(Action::SetGameOptions(id, o));
@@ -3163,7 +3212,7 @@ impl GogglesApp {
                     ui.end_row();
 
                     ui.label("When closed").on_hover_text(
-                        "Goggles stays in the system tray: downloads and cloud saves carry on, and a click on the icon opens it again. Quit from the icon's menu or with Ctrl+Q. On desktops without a tray, closing always quits.",
+                        "Goggles stays in the system tray: downloads and cloud saves carry on, and a click on the icon opens it again. Quit from the account menu, the icon's menu or with Ctrl+Q. On desktops without a tray, closing always quits.",
                     );
                     let mut keep = st.close_to_tray;
                     if ui.checkbox(&mut keep, "Keep running in the tray").changed() {
@@ -3503,6 +3552,9 @@ impl GogglesApp {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
+        if self.dos_keys.is_some() {
+            return; // Keys are what it's about there.
+        }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Q)) {
             self.close_window(ctx, AfterClose::Quit);
         }
@@ -3602,6 +3654,11 @@ impl GogglesApp {
         }
         self.login_modal(&ctx);
         self.conflict_modal(&ctx);
+        if let Some(editor) = &mut self.dos_keys
+            && let Some(done) = editor.show(&ctx)
+        {
+            self.actions.push(Action::DosKeysDone(editor.id, done));
+        }
         let blocker = self.restart_blocker();
         if let Some(c) = self.updater.dialog(&ctx, blocker) {
             self.actions.push(Action::Updater(c));
@@ -4527,10 +4584,12 @@ fn proton_picker(
     picked
 }
 
-/// DOSBox Staging choices for a DOS game: picture style and CPU speed.
-fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
+/// DOSBox Staging choices for a DOS game: picture style, CPU speed and
+/// controller. True if the controller's buttons should be changed.
+fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) -> bool {
     use goggles_core::dosbox::{CpuSpeed, Picture};
     use goggles_core::gamepad::Controller;
+    let mut change = false;
     egui::Grid::new(("dos-opts", id)).num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
         ui.label("Picture");
         let name = |p: Picture| match p {
@@ -4581,9 +4640,20 @@ fn dos_options(ui: &mut egui::Ui, id: u64, o: &mut goggles_core::GameOptions) {
                 }
             })
             .response
-            .on_hover_text("Connect the controller before starting the game.\n\nAutomatic: the buttons press the right keys in games there's a ready layout for; in others the controller is a joystick. Keyboard keys: in every game. D-pad or left stick for the arrows, A Ctrl, B Alt, X Space, Y Shift, Start Enter, Back Esc, unless the game has its own layout. Joystick: for games with a joystick setting of their own.\n\nCtrl+F1 in the game changes the buttons.");
+            .on_hover_text("Connect the controller before starting the game.\n\nAutomatic: the buttons press the right keys in games there's a ready layout for; in others the controller is a joystick. Keyboard keys: in every game. D-pad or left stick for the arrows, A Ctrl, B Alt, X Space, Y Shift, Start Enter, Back Esc, unless the game has its own layout. Joystick: for games with a joystick setting of their own.");
+        ui.end_row();
+        ui.label("");
+        change = ui
+            .add(row_button(ic::label(ic::GAMEPAD, "Change buttons…")))
+            .on_hover_text(if o.dos_controller == Controller::Joystick {
+                "Choose the key each button presses, instead of a joystick."
+            } else {
+                "Choose the key each button presses."
+            })
+            .clicked();
         ui.end_row();
     });
+    change
 }
 
 #[cfg(test)]

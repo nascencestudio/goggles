@@ -7,6 +7,7 @@
 //! numbering from the kernel (sysfs; nothing is opened) and translates the
 //! layout to it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,180 @@ pub enum Controller {
     Keys,
     /// A DOS joystick, for games that support one.
     Joystick,
+}
+
+/// A control of a gamepad, named after an Xbox pad's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Control {
+    A,
+    B,
+    X,
+    Y,
+    Lb,
+    Rb,
+    Lt,
+    Rt,
+    Back,
+    Start,
+    Guide,
+    LeftClick,
+    RightClick,
+    PadUp,
+    PadDown,
+    PadLeft,
+    PadRight,
+    LeftUp,
+    LeftDown,
+    LeftLeft,
+    LeftRight,
+    RightUp,
+    RightDown,
+    RightLeft,
+    RightRight,
+}
+
+/// Every control, with what layouts for a wired Xbox pad call it.
+pub const CONTROLS: [(Control, &str); 25] = [
+    (Control::A, "button 0"),
+    (Control::B, "button 1"),
+    (Control::X, "button 2"),
+    (Control::Y, "button 3"),
+    (Control::Lb, "button 4"),
+    (Control::Rb, "button 5"),
+    (Control::Lt, "axis 2 2"),
+    (Control::Rt, "axis 5 2"),
+    (Control::Back, "button 6"),
+    (Control::Start, "button 7"),
+    (Control::Guide, "button 8"),
+    (Control::LeftClick, "button 9"),
+    (Control::RightClick, "button 10"),
+    (Control::PadUp, "hat 0 1"),
+    (Control::PadDown, "hat 0 4"),
+    (Control::PadLeft, "hat 0 8"),
+    (Control::PadRight, "hat 0 2"),
+    (Control::LeftUp, "axis 1 0"),
+    (Control::LeftDown, "axis 1 1"),
+    (Control::LeftLeft, "axis 0 0"),
+    (Control::LeftRight, "axis 0 1"),
+    (Control::RightUp, "axis 4 0"),
+    (Control::RightDown, "axis 4 1"),
+    (Control::RightLeft, "axis 3 0"),
+    (Control::RightRight, "axis 3 1"),
+];
+
+/// Keys (names from [`KEYS`]) for a pad's controls.
+pub type KeyMap = BTreeMap<Control, Vec<String>>;
+
+/// The keys DOSBox can press: its name for them, and what to call them.
+pub const KEYS: &[(&str, &str)] = &[
+    ("up", "Up"),
+    ("down", "Down"),
+    ("left", "Left"),
+    ("right", "Right"),
+    ("enter", "Enter"),
+    ("esc", "Esc"),
+    ("space", "Space"),
+    ("tab", "Tab"),
+    ("bspace", "Backspace"),
+    ("lctrl", "Ctrl"),
+    ("lalt", "Alt"),
+    ("lshift", "Shift"),
+    ("rctrl", "Right Ctrl"),
+    ("ralt", "Right Alt"),
+    ("rshift", "Right Shift"),
+    ("a", "A"),
+    ("b", "B"),
+    ("c", "C"),
+    ("d", "D"),
+    ("e", "E"),
+    ("f", "F"),
+    ("g", "G"),
+    ("h", "H"),
+    ("i", "I"),
+    ("j", "J"),
+    ("k", "K"),
+    ("l", "L"),
+    ("m", "M"),
+    ("n", "N"),
+    ("o", "O"),
+    ("p", "P"),
+    ("q", "Q"),
+    ("r", "R"),
+    ("s", "S"),
+    ("t", "T"),
+    ("u", "U"),
+    ("v", "V"),
+    ("w", "W"),
+    ("x", "X"),
+    ("y", "Y"),
+    ("z", "Z"),
+    ("0", "0"),
+    ("1", "1"),
+    ("2", "2"),
+    ("3", "3"),
+    ("4", "4"),
+    ("5", "5"),
+    ("6", "6"),
+    ("7", "7"),
+    ("8", "8"),
+    ("9", "9"),
+    ("f1", "F1"),
+    ("f2", "F2"),
+    ("f3", "F3"),
+    ("f4", "F4"),
+    ("f5", "F5"),
+    ("f6", "F6"),
+    ("f7", "F7"),
+    ("f8", "F8"),
+    ("f9", "F9"),
+    ("f10", "F10"),
+    ("f11", "F11"),
+    ("f12", "F12"),
+    ("kp_0", "Keypad 0"),
+    ("kp_1", "Keypad 1"),
+    ("kp_2", "Keypad 2"),
+    ("kp_3", "Keypad 3"),
+    ("kp_4", "Keypad 4"),
+    ("kp_5", "Keypad 5"),
+    ("kp_6", "Keypad 6"),
+    ("kp_7", "Keypad 7"),
+    ("kp_8", "Keypad 8"),
+    ("kp_9", "Keypad 9"),
+    ("kp_plus", "Keypad +"),
+    ("kp_minus", "Keypad -"),
+    ("kp_multiply", "Keypad *"),
+    ("kp_divide", "Keypad /"),
+    ("kp_period", "Keypad ."),
+    ("kp_enter", "Keypad Enter"),
+    ("insert", "Insert"),
+    ("delete", "Delete"),
+    ("home", "Home"),
+    ("end", "End"),
+    ("pageup", "Page Up"),
+    ("pagedown", "Page Down"),
+    ("minus", "-"),
+    ("equals", "="),
+    ("comma", ","),
+    ("period", "."),
+    ("slash", "/"),
+    ("backslash", "\\"),
+    ("semicolon", ";"),
+    ("quote", "'"),
+    ("lbracket", "["),
+    ("rbracket", "]"),
+    ("grave", "`"),
+    ("lessthan", "<"),
+    ("capslock", "Caps Lock"),
+    ("numlock", "Num Lock"),
+    ("scrolllock", "Scroll Lock"),
+    ("printscreen", "Print Screen"),
+    ("pause", "Pause"),
+];
+
+/// What to call a key; its name if it isn't in [`KEYS`].
+pub fn key_label(name: &str) -> &str {
+    KEYS.iter().find(|(n, _)| *n == name).map_or(name, |k| k.1)
 }
 
 // linux/input-event-codes.h
@@ -58,6 +233,9 @@ const ABS_BRAKE: usize = 10;
 const ABS_HAT0X: usize = 0x10;
 const ABS_HAT3Y: usize = 0x17;
 const ABS_MAX: usize = 0x3f;
+/// "AC Back", which some Bluetooth Xbox pads send for the View button.
+const KEY_BACK: usize = 158;
+const MICROSOFT: u16 = 0x045e;
 const SONY: u16 = 0x054c;
 const NINTENDO: u16 = 0x057e;
 
@@ -144,8 +322,14 @@ fn pad(name: &str, id: [u16; 4], keys: &Bits, abs: &Bits) -> Option<Pad> {
     // SDL's numbering: the buttons a pad has, from BTN_JOYSTICK up, then the
     // ones below; the axes it has, without the hats.
     let button = |code: usize| {
-        let before = |to: usize| (BTN_JOYSTICK..to).filter(|b| keys.has(*b)).count();
-        (code <= KEY_MAX && keys.has(code)).then(|| before(code))
+        let count = |r: std::ops::Range<usize>| r.filter(|b| keys.has(*b)).count();
+        (code < KEY_MAX && keys.has(code)).then(|| {
+            if code < BTN_JOYSTICK {
+                count(BTN_JOYSTICK..KEY_MAX) + count(0..code)
+            } else {
+                count(BTN_JOYSTICK..code)
+            }
+        })
     };
     let axis = |code: usize| {
         let real = |a: &usize| abs.has(*a) && !(ABS_HAT0X..=ABS_HAT3Y).contains(a);
@@ -157,6 +341,12 @@ fn pad(name: &str, id: [u16; 4], keys: &Bits, abs: &Bits) -> Option<Pad> {
     } else {
         (BTN_X, BTN_Y)
     };
+    // Such a pad has BTN_SELECT too, but never sends it.
+    let back = if id[1] == MICROSOFT && keys.has(KEY_BACK) {
+        KEY_BACK
+    } else {
+        BTN_SELECT
+    };
     // Bluetooth Xbox pads have the right stick on Z/RZ.
     let (rx, ry, lt, rt) = if abs.has(ABS_RX) && abs.has(ABS_RY) {
         (ABS_RX, ABS_RY, ABS_Z, ABS_RZ)
@@ -167,7 +357,7 @@ fn pad(name: &str, id: [u16; 4], keys: &Bits, abs: &Bits) -> Option<Pad> {
         name: name.to_owned(),
         id,
         buttons: [
-            BTN_SOUTH, BTN_EAST, x, y, BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_MODE, BTN_THUMBL,
+            BTN_SOUTH, BTN_EAST, x, y, BTN_TL, BTN_TR, back, BTN_START, BTN_MODE, BTN_THUMBL,
             BTN_THUMBR,
         ]
         .map(button),
@@ -179,6 +369,11 @@ fn pad(name: &str, id: [u16; 4], keys: &Bits, abs: &Bits) -> Option<Pad> {
 }
 
 impl Pad {
+    /// PlayStation pads name their buttons differently.
+    pub fn is_sony(&self) -> bool {
+        self.id[1] == SONY
+    }
+
     /// This pad's layout as an SDL gamepad mapping
     /// (`SDL_GAMECONTROLLERCONFIG`), for engines whose own list doesn't have
     /// the pad. Two lines: SDL 2.26 and later put a checksum of the name in
@@ -306,50 +501,79 @@ fn parse_line(line: &str) -> Option<(&str, Vec<&str>)> {
 
 /// For games without a layout of their own: directions, and the keys DOS
 /// games mostly use.
-const GENERAL: &[(&str, &[&str])] = &[
-    ("key_up", &["hat 0 1", "axis 1 0"]),
-    ("key_down", &["hat 0 4", "axis 1 1"]),
-    ("key_left", &["hat 0 8", "axis 0 0"]),
-    ("key_right", &["hat 0 2", "axis 0 1"]),
-    ("key_lctrl", &["button 0"]),
-    ("key_lalt", &["button 1"]),
-    ("key_space", &["button 2"]),
-    ("key_lshift", &["button 3"]),
-    ("key_tab", &["button 4"]),
-    ("key_enter", &["button 5", "button 7"]),
-    ("key_esc", &["button 6"]),
+const GENERAL: &[(Control, &str)] = &[
+    (Control::PadUp, "up"),
+    (Control::PadDown, "down"),
+    (Control::PadLeft, "left"),
+    (Control::PadRight, "right"),
+    (Control::LeftUp, "up"),
+    (Control::LeftDown, "down"),
+    (Control::LeftLeft, "left"),
+    (Control::LeftRight, "right"),
+    (Control::A, "lctrl"),
+    (Control::B, "lalt"),
+    (Control::X, "space"),
+    (Control::Y, "lshift"),
+    (Control::Lb, "tab"),
+    (Control::Rb, "enter"),
+    (Control::Start, "enter"),
+    (Control::Back, "esc"),
 ];
 
-/// `layout` (a mapper file for a wired Xbox pad) for `pad`. With `general`,
-/// only its keyboard part is used, with [`GENERAL`] for the pad.
-fn translated(layout: &str, pad: &Pad, general: bool) -> String {
+fn general_keys() -> KeyMap {
+    let own = |(c, k): &(Control, &str)| (*c, vec![(*k).to_owned()]);
+    GENERAL.iter().map(own).collect()
+}
+
+/// The keys in a layout made for a wired Xbox pad.
+fn keys_in(layout: &str) -> KeyMap {
+    let mut keys = KeyMap::new();
+    for (event, binds) in layout.lines().filter_map(parse_line) {
+        let Some(key) = event.strip_prefix("key_") else {
+            continue;
+        };
+        for b in binds.iter().filter_map(|b| b.strip_prefix("stick_0 ")) {
+            if let Some((control, _)) = CONTROLS.iter().find(|(_, name)| *name == b) {
+                keys.entry(*control).or_default().push(key.to_owned());
+            }
+        }
+    }
+    keys
+}
+
+/// `layout` (a mapper file for a wired Xbox pad) for `pad`. `keys` replaces
+/// the keys it gives the pad; the rest (Back + Start quits) stays.
+fn translated(layout: &str, pad: &Pad, keys: Option<&KeyMap>) -> String {
     let mut out = String::new();
     for (event, binds) in layout.lines().filter_map(parse_line) {
-        out.push_str(event);
+        let key = event.strip_prefix("key_");
         // `j…` events are the emulated joystick, which stays hidden: the
         // game would get everything twice.
-        let from_pad = !general && !event.starts_with('j');
-        let mut binding = |b: &str| {
-            out.push_str(" \"");
-            out.push_str(b);
-            out.push('"');
-        };
+        let from_pad = !(event.starts_with('j') || key.is_some() && keys.is_some());
+        let mut all: Vec<String> = Vec::new();
         for b in binds {
             match b.strip_prefix("stick_0 ") {
                 Some(b) if from_pad => {
-                    if let Some(b) = pad.translate(b) {
-                        binding(&format!("stick_0 {b}"));
-                    }
+                    all.extend(pad.translate(b).map(|b| format!("stick_0 {b}")));
                 }
                 Some(_) => {}
                 None if b.starts_with("stick_") => {}
-                None => binding(b),
+                None => all.push(b.to_owned()),
             }
         }
-        if general && let Some((_, binds)) = GENERAL.iter().find(|(e, _)| *e == event) {
-            for b in binds.iter().filter_map(|b| pad.translate(b)) {
-                binding(&format!("stick_0 {b}"));
-            }
+        if let (Some(key), Some(keys)) = (key, keys) {
+            let pressed_by = |c: &Control| keys.get(c).is_some_and(|k| k.iter().any(|k| k == key));
+            all.extend(
+                CONTROLS
+                    .iter()
+                    .filter(|(c, _)| pressed_by(c))
+                    .filter_map(|(_, name)| pad.translate(name))
+                    .map(|b| format!("stick_0 {b}")),
+            );
+        }
+        out.push_str(event);
+        for b in all {
+            out.push_str(&format!(" \"{b}\""));
         }
         out.push('\n');
     }
@@ -387,8 +611,42 @@ fn layout_for(dir: &Path, id: u64, programs: &[String]) -> Option<PathBuf> {
         .or_else(|| file(BY_ID.iter().find(|(i, _)| *i == id)?.1))
 }
 
+/// A layout with every key in it, for games without one of their own.
+const ANY_LAYOUT: &str = "jazz.map";
+
+/// The keys a game's controls press if the user doesn't change them, and
+/// whether they're from a layout made for the game.
+pub fn default_keys(staging: &Path, id: u64, programs: &[String]) -> (KeyMap, bool) {
+    let ready = layouts_dir(staging)
+        .and_then(|dir| layout_for(&dir, id, programs))
+        .and_then(|f| std::fs::read_to_string(f).ok());
+    match ready {
+        Some(text) => (keys_in(&text), true),
+        None => (general_keys(), false),
+    }
+}
+
+/// Delete a game's mapper files, with the changes made in DOSBox's mapper.
+pub fn forget_mapper_files(own: &Path, id: u64) -> Result<()> {
+    let dir = match std::fs::read_dir(own) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        dir => dir?,
+    };
+    let start = format!("{id}-");
+    for f in dir.flatten() {
+        let name = f.file_name();
+        if name.to_str().is_some_and(|n| {
+            n.starts_with(&start) && (n.ends_with(".map") || n.ends_with(".map.orig"))
+        }) {
+            std::fs::remove_file(f.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Write the mapper file for a game, if a pad is connected and should press
-/// keys. `own` is Goggles' own DOSBox folder.
+/// keys: the user's `keys`, else the game's layout. `own` is Goggles' own
+/// DOSBox folder.
 ///
 /// Changes made in DOSBox's mapper (Ctrl+F1) are kept: next to the file is
 /// a copy of what Goggles wrote, and only an unchanged file is replaced.
@@ -398,24 +656,27 @@ pub fn mapper_file(
     id: u64,
     programs: &[String],
     controller: Controller,
+    keys: Option<&KeyMap>,
     pad: Option<&Pad>,
 ) -> Result<Option<PathBuf>> {
     let (Some(pad), Some(dir)) = (pad, layouts_dir(staging)) else {
         return Ok(None);
     };
-    let layout = match controller {
-        Controller::Joystick => None,
-        _ => layout_for(&dir, id, programs),
+    if controller == Controller::Joystick {
+        return Ok(None);
+    }
+    let ready = layout_for(&dir, id, programs);
+    let keys = match (keys, &ready, controller) {
+        (Some(k), ..) => Some(k.clone()),
+        (None, Some(_), _) => None,
+        (None, None, Controller::Keys) => Some(general_keys()),
+        (None, None, _) => return Ok(None),
     };
-    let (layout, general) = match (layout, controller) {
-        (Some(l), _) => (l, false),
-        (None, Controller::Keys) => (dir.join("jazz.map"), true),
-        (None, _) => return Ok(None),
-    };
-    let text = translated(&std::fs::read_to_string(&layout)?, pad, general);
+    let layout = ready.unwrap_or_else(|| dir.join(ANY_LAYOUT));
+    let text = translated(&std::fs::read_to_string(&layout)?, pad, keys.as_ref());
     // One file per layout and kind of pad.
     let kind = format!(
-        "{:?} {general} {:?}",
+        "{:?} {keys:?} {:?}",
         (
             &pad.buttons,
             &pad.axes,
@@ -440,8 +701,8 @@ pub fn mapper_file(
     tracing::info!(
         "game {id}: {} presses keys ({}{})",
         pad.name,
-        if general {
-            "general layout"
+        if keys.is_some() {
+            "general or own keys"
         } else {
             "the game's layout"
         },
@@ -554,6 +815,21 @@ mod tests {
             ["axis 5 2", "axis 4 2"]
         );
 
+        // A real one, firmware 9.03: View is a key, numbered after the
+        // buttons (SDL's list says b15 for it, too).
+        let keys: Vec<usize> = [158, 172].into_iter().chain(0x130..=0x13e).collect();
+        let sys = sysfs(&[(
+            "Xbox Wireless Controller",
+            "045e",
+            &keys,
+            &[0, 1, 2, 5, 9, 10, 0x10, 0x11],
+        )]);
+        let p = connected_in(sys.path()).unwrap();
+        assert_eq!(
+            [t(&p, "button 6"), t(&p, "button 7"), t(&p, "button 8")],
+            ["button 15", "button 11", "button 12"]
+        );
+
         // A Switch-style pad: triggers and directions are buttons.
         let keys: Vec<usize> = PS4_KEYS.iter().copied().chain(0x220..=0x223).collect();
         let sys = sysfs(&[("Pad", "057e", &keys, &[0, 1, 3, 4])]);
@@ -603,7 +879,7 @@ mod tests {
     #[test]
     fn whole_layouts() {
         assert_eq!(
-            translated(LAYOUT, &ps4(), false),
+            translated(LAYOUT, &ps4(), None),
             "hand_shutdown \"key 66 mod1\" \"stick_0 button 9 mod3\"\n\
              key_up \"key 82\" \"stick_0 hat 0 1\" \"stick_0 axis 1 0\"\n\
              key_t \"key 23\" \"stick_0 button 3\"\n\
@@ -611,12 +887,12 @@ mod tests {
              jbutton_0_0\njaxis_1_0-\nmod_3 \"stick_0 button 8\"\n"
         );
         assert_eq!(
-            translated(LAYOUT, &xbox(), true),
-            "hand_shutdown \"key 66 mod1\"\n\
+            translated(LAYOUT, &xbox(), Some(&general_keys())),
+            "hand_shutdown \"key 66 mod1\" \"stick_0 button 7 mod3\"\n\
              key_up \"key 82\" \"stick_0 hat 0 1\" \"stick_0 axis 1 0\"\n\
              key_t \"key 23\"\n\
              key_lctrl \"key 224\" \"stick_0 button 0\"\n\
-             jbutton_0_0\njaxis_1_0-\nmod_3\n"
+             jbutton_0_0\njaxis_1_0-\nmod_3 \"stick_0 button 6\"\n"
         );
     }
 
@@ -636,7 +912,7 @@ mod tests {
         let pad = ps4();
         let get = |id, programs: &[&str], c, pad| {
             let programs: Vec<String> = programs.iter().map(|p| (*p).into()).collect();
-            mapper_file(&staging, &own, id, &programs, c, pad).unwrap()
+            mapper_file(&staging, &own, id, &programs, c, None, pad).unwrap()
         };
         use Controller::*;
         let f = get(1, &["setup", "descent"], Automatic, Some(&pad)).unwrap();
@@ -659,6 +935,81 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         get(1, &["descent"], Automatic, Some(&pad));
         assert_ne!(std::fs::read_to_string(&f).unwrap(), "mine");
+    }
+
+    #[test]
+    fn own_keys() {
+        let keys = keys_in(LAYOUT);
+        assert_eq!(keys[&Control::X], ["t"]);
+        assert_eq!(keys[&Control::PadUp], ["up"]);
+        assert!(!keys.contains_key(&Control::Start), "not a key");
+
+        // Two keys on one button, one key on two; the rest is gone.
+        let own: KeyMap = [
+            (Control::X, vec!["t".into(), "up".into()]),
+            (Control::Lt, vec!["t".into(), "x\" \"stick".into()]),
+        ]
+        .into();
+        let text = translated(LAYOUT, &ps4(), Some(&own));
+        assert!(text.contains("key_up \"key 82\" \"stick_0 button 3\"\n"));
+        assert!(text.contains("key_t \"key 23\" \"stick_0 button 3\" \"stick_0 axis 2 2\"\n"));
+        assert!(text.contains("hand_shutdown \"key 66 mod1\" \"stick_0 button 9 mod3\"\n"));
+        assert!(!text.contains("x\" "));
+
+        // Names are stable: they're saved.
+        let json = serde_json::to_string(&own).unwrap();
+        assert!(json.starts_with(r#"{"x":["t","up"],"lt""#), "{json}");
+        assert_eq!(serde_json::from_str::<KeyMap>(&json).unwrap(), own);
+        for (_, key) in GENERAL {
+            assert!(KEYS.iter().any(|(k, _)| k == key));
+        }
+    }
+
+    #[test]
+    fn forgets_only_its_own_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let all = [
+            "5-ab.map",
+            "5-ab.map.orig",
+            "5.conf",
+            "55-ab.map",
+            "5-notes.txt",
+        ];
+        for f in all {
+            std::fs::write(tmp.path().join(f), "").unwrap();
+        }
+        forget_mapper_files(tmp.path(), 5).unwrap();
+        let left: Vec<_> = all.iter().filter(|f| tmp.path().join(f).exists()).collect();
+        assert_eq!(left, [&"5.conf", &"55-ab.map", &"5-notes.txt"]);
+        forget_mapper_files(&tmp.path().join("none"), 5).unwrap();
+    }
+
+    /// Every layout DOSBox Staging ships: GOGGLES_LAYOUTS=…/mapperfiles/xbox
+    #[test]
+    #[ignore = "needs DOSBox Staging's files"]
+    fn shipped_layouts_survive_the_editor() {
+        let (pad, mut n) = (xbox(), 0);
+        for f in std::fs::read_dir(std::env::var("GOGGLES_LAYOUTS").unwrap()).unwrap() {
+            let text =
+                String::from_utf8_lossy(&std::fs::read(f.unwrap().path()).unwrap()).into_owned();
+            let keys = keys_in(&text);
+            for k in keys.values().flatten() {
+                assert!(KEYS.iter().any(|(n, _)| n == k), "{k}");
+            }
+            let sorted = |keys: Option<&KeyMap>| {
+                let text = translated(&text, &pad, keys);
+                let line = |l: &str| {
+                    let mut b: Vec<String> = l.split('"').map(|s| s.trim().to_owned()).collect();
+                    b.sort();
+                    b.dedup();
+                    b
+                };
+                text.lines().map(line).collect::<Vec<_>>()
+            };
+            assert_eq!(sorted(None), sorted(Some(&keys)));
+            n += 1;
+        }
+        println!("{n} layouts");
     }
 
     /// Prints the real one: cargo test real_pad -- --ignored --nocapture

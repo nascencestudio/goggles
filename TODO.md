@@ -195,9 +195,22 @@ Housekeeping:
   - [x] Jazz² Resurrection 3.9.0 for Jazz Jackrabbit 2 (1597842603, 1351891846): engine task, built
         into the Flatpak; played with the shareware data. Its pad list never matches SDL 2.26+
         IDs (they contain a checksum of the name), so Goggles passes it the pad's exact mapping
-  - [ ] User to test: Jazz 1 / Descent / a game without its own layout, and Jazz 2, with real pads
+  - [x] Jazz 2 works (user, 2026-12-29); Jazz 1 too
+  - [x] "Change buttons…": own keys per DOS game (`keymap.rs`, asked by the user 2026-12-29)
+  - [x] Jazz Jackrabbit Collection ran in GOG's DOSBox 0.74 (small, garbled window): its start.sh
+        does `cd game` before `run_dosbox`. `dosbox.rs` now follows the script's `cd`s
+  - [x] The user's Xbox One S pad (firmware 9.03, Bluetooth) sends KEY_BACK for View
+  - [ ] User to test: Jazz 1 / Descent / a game without its own layout, with real pads; PS4 pad
 - [x] Own title bar with version number and Update button (2026-12-29, `titlebar.rs`)
-- [ ] 0.3.0: PKGBUILD optdepends `jazz2-bin` (Jazz Jackrabbit 2)
+- [x] DOS games in DOSBox Staging (user report on Tyrian 2000, 2026-12-29), all in `dosbox.rs`:
+  - [x] No music: the game plays it over MIDI, and nothing on Linux turns that into sound. Now
+        FluidSynth, with GeneralUser GS in the Flatpak (+32 MB)
+  - [x] "?" for the frame of GOG's menu: Staging reads `.conf` as UTF-8, GOG writes code page 437
+  - [x] Saves went into the game folder and never to GOG's cloud (Tyrian, Warcraft): Staging can't
+        `mount` a folder written with backslashes, so `"..\cloud_saves" -t overlay` failed.
+        Saves made before this (up to 0.2.1) stay in the game folder: say so in the release notes
+- [x] "Quit Goggles" in the account menu (2026-12-29)
+- [ ] 0.3.0: PKGBUILD optdepends `jazz2-bin` (Jazz Jackrabbit 2), `soundfont-fluid` (DOS music)
 - [ ] `Execute` script actions (redistributables, `directplay.cmd` "as admin") are skipped
       on purpose; revisit only if a game needs one (e.g. DirectPlay for LAN multiplayer)
 - [x] Proton first-launch download shown in the details panel (umu log lines)

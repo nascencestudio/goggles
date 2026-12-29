@@ -106,8 +106,12 @@ with [Jazz² Resurrection](https://github.com/deathkiller/jazz2-native).
 
 Controllers: Linux games, Proton games and Jazz Jackrabbit 2 use them directly.
 In DOS games (with [DOSBox Staging](https://www.dosbox-staging.org), also in the
-Flatpak) a controller presses the game's keys; "Controller" in the game's options
-changes how.
+Flatpak) a controller presses the game's keys; "Controller" and "Change buttons…"
+in the game's options change how.
+
+DOS games that play their music over MIDI need a set of instruments. The Flatpak
+includes one; elsewhere, Goggles uses the one your distribution installs (such as
+Arch's `soundfont-fluid`).
 
 DLC can be added to installed games, and updates keep it in step.
 
@@ -119,8 +123,9 @@ Turn it off in Settings.
 
 Goggles has a tray icon while it runs, and closing the window keeps it there
 (on desktops with a tray), so downloads and cloud saves carry on. Click the
-icon to open the window; quit from its menu or with Ctrl+Q. Settings can make
-closing quit instead. Starting Goggles again shows the one already running.
+icon to open the window; quit from its menu, from the account menu in the
+window or with Ctrl+Q. Settings can make closing quit instead. Starting Goggles
+again shows the one already running.
 
 Goggles updates itself: once a day it asks GitHub whether there's a newer
 version (Settings can turn that off), shows what changed, and installs it only
@@ -168,5 +173,6 @@ Ubuntu Font Licence).
 The Flatpak also includes programs under their own licenses: DevilutionX
 (Sustainable Use License, shipped as `share/licenses/.../devilutionx/LICENSE.md`;
 built without Discord or ZeroTier), DOSBox Staging (GPL-2.0-or-later), Jazz²
-Resurrection (GPL-3.0) with libopenmpt (BSD-3-Clause), innoextract (zlib), and
-umu-launcher (GPL-3.0).
+Resurrection (GPL-3.0) with libopenmpt (BSD-3-Clause), innoextract (zlib),
+umu-launcher (GPL-3.0), and the GeneralUser GS instruments (its own permissive
+license, shipped as `share/licenses/.../generaluser-gs/LICENSE.txt`).
