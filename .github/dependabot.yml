@@ -18,3 +18,8 @@ updates:
     groups:
       cargo:
         patterns: ['*']
+    ignore:
+      # keyring's Secret Service store still needs zbus 5; our own zbus 6 would
+      # only add a second copy (see deny.toml). 5.x updates still come through.
+      - dependency-name: zbus
+        update-types: ['version-update:semver-major']
