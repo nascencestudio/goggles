@@ -69,11 +69,12 @@ Other channels:
 - [x] v0.2.0 released 2026-12-20 (Flatpak bundle + AppImage, SHA256SUMS and provenance checked);
       the outdated v0.1.0 draft deleted (the user's empty "Initial Release" on v0.1.0 kept).
       packaging/aur/ bumped to 0.2.0 (checksum of the tag tarball; test-built with makepkg)
+- [x] v0.2.1 released 2026-12-29 (files, SHA256SUMS and provenance checked); packaging/aur/ bumped
 - [ ] Upload packaging/aur/ to the AUR (user needs an AUR account + SSH key)
 - [ ] **Self-update** (2026-12-29, for 0.3.0; docs/RELEASING.md): Update button, notes, Flatpak via its
       portal from GitHub Pages (GPG), AppImage via a signed manifest (Ed25519). Built and tested
-      locally. To do: user runs `scripts/setup-update-keys.sh` and commits the public keys **before**
-      tagging 0.3.0; first real update is 0.3.0 -> the next release. <=0.2.1 update by hand once
+      locally; keys made and committed. Still untested: publish.yml on GitHub (runs with 0.3.0) and
+      a real update, 0.3.0 -> the next release. <=0.2.1 update by hand once
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)
 
@@ -159,10 +160,10 @@ Housekeeping:
 - [x] GOG's other DOSBox layout (Descent, 2026-12-29): start.sh runs `game/PlayGame.sh`, which starts
       DOSBox with `-conf ./config/..`. It wasn't recognised, so GOG's DOSBox 0.74 ran (small window,
       garbled). Now detected too (`dosbox.rs`, `from_inner_script`). Descent plays well
-- [ ] DOS CPU speed had no effect where GOG's conf sets `cycles` (Descent 2 ran too fast, 2026-12-29):
+- [x] DOS CPU speed had no effect where GOG's conf sets `cycles` (Descent 2 ran too fast, 2026-12-29):
       while `cycles` has a value, DOSBox Staging drops `cpu_cycles*`. Goggles now blanks it. Automatic:
       `max` = 486, `auto` = 486 real mode / Pentium protected mode. Checked by DOSBox's title bar.
-      User to test Descent 2; Cannon Fodder and Warcraft (`max`) now really run at 486 speed too
+      Descent 2 runs well (user, 2026-12-29); Cannon Fodder and Warcraft (`max`) now really run at 486 speed too
 - [x] Windows-installed GOG DOS games (Warcraft, 2026-12-19): `DOSBOX\\dosbox.exe -conf ..` tasks
       get a "(DOSBox Staging)" variant that Play starts; GOG's stays as "(GOG's DOSBox, via Wine)".
       Also fixed for all Windows games: manifest paths matched case-insensitively, arguments

@@ -1,6 +1,6 @@
 pkgbase = goggles
 	pkgdesc = A fast, security-first, unofficial client for GOG
-	pkgver = 0.2.0
+	pkgver = 0.2.1
 	pkgrel = 1
 	url = https://github.com/nascencestudio/goggles
 	arch = x86_64
@@ -10,7 +10,7 @@ pkgbase = goggles
 	license = CC-BY-4.0
 	makedepends = cargo
 	depends = glibc
-	depends = gcc-libs
+	depends = libgcc
 	depends = webkit2gtk-4.1
 	depends = gtk3
 	depends = glib2
@@ -20,7 +20,7 @@ pkgbase = goggles
 	optdepends = dosbox-staging: better picture and speed for DOS games (AUR)
 	optdepends = devilutionx: play Diablo and Hellfire natively (AUR)
 	options = !lto
-	source = goggles-0.2.0.tar.gz::https://github.com/nascencestudio/goggles/archive/refs/tags/v0.2.0.tar.gz
-	sha256sums = 48a3f62cc0bd0ca977d223e48d458a1eb39ff64bf0c19428359878a75fe23d9d
+	source = goggles-0.2.1.tar.gz::https://github.com/nascencestudio/goggles/archive/refs/tags/v0.2.1.tar.gz
+	sha256sums = 20a6a4e6b9e58a397f6cd4091d9f74ca771645245f94c436d64ad22669a758dd
 
 pkgname = goggles
