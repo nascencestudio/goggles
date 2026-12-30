@@ -3,7 +3,7 @@
 # After tagging a release: bump pkgver, reset pkgrel=1, then
 #   updpkgsums && makepkg --printsrcinfo > .SRCINFO
 pkgname=goggles
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='A fast, security-first, unofficial client for GOG'
 arch=('x86_64' 'aarch64')
@@ -20,10 +20,12 @@ optdepends=(
   'wine: play Windows games without Proton'
   'dosbox-staging: better picture and speed for DOS games (AUR)'
   'devilutionx: play Diablo and Hellfire natively (AUR)'
+  'jazz2-bin: play Jazz Jackrabbit 2 natively (AUR)'
+  'soundfont-fluid: music in DOS games that use MIDI'
 )
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('20a6a4e6b9e58a397f6cd4091d9f74ca771645245f94c436d64ad22669a758dd')
+sha256sums=('9d25444723b989951ab8092ab77d8cb966335a032e59b7f0f63a82609f8200f4')
 
 prepare() {
   cd "$pkgname-$pkgver"

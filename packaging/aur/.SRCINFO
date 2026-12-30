@@ -1,6 +1,6 @@
 pkgbase = goggles
 	pkgdesc = A fast, security-first, unofficial client for GOG
-	pkgver = 0.2.1
+	pkgver = 0.3.0
 	pkgrel = 1
 	url = https://github.com/nascencestudio/goggles
 	arch = x86_64
@@ -19,8 +19,10 @@ pkgbase = goggles
 	optdepends = wine: play Windows games without Proton
 	optdepends = dosbox-staging: better picture and speed for DOS games (AUR)
 	optdepends = devilutionx: play Diablo and Hellfire natively (AUR)
+	optdepends = jazz2-bin: play Jazz Jackrabbit 2 natively (AUR)
+	optdepends = soundfont-fluid: music in DOS games that use MIDI
 	options = !lto
-	source = goggles-0.2.1.tar.gz::https://github.com/nascencestudio/goggles/archive/refs/tags/v0.2.1.tar.gz
-	sha256sums = 20a6a4e6b9e58a397f6cd4091d9f74ca771645245f94c436d64ad22669a758dd
+	source = goggles-0.3.0.tar.gz::https://github.com/nascencestudio/goggles/archive/refs/tags/v0.3.0.tar.gz
+	sha256sums = 9d25444723b989951ab8092ab77d8cb966335a032e59b7f0f63a82609f8200f4
 
 pkgname = goggles

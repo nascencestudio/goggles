@@ -70,11 +70,14 @@ Other channels:
       the outdated v0.1.0 draft deleted (the user's empty "Initial Release" on v0.1.0 kept).
       packaging/aur/ bumped to 0.2.0 (checksum of the tag tarball; test-built with makepkg)
 - [x] v0.2.1 released 2026-12-29 (files, SHA256SUMS and provenance checked); packaging/aur/ bumped
+- [x] v0.3.0 released 2026-12-29 (files, SHA256SUMS and provenance checked); packaging/aur/ bumped
+      (test-built with makepkg)
 - [ ] Upload packaging/aur/ to the AUR (user needs an AUR account + SSH key)
 - [ ] **Self-update** (2026-12-29, for 0.3.0; docs/RELEASING.md): Update button, notes, Flatpak via its
       portal from GitHub Pages (GPG), AppImage via a signed manifest (Ed25519). Built and tested
-      locally; keys made and committed. Still untested: publish.yml on GitHub (runs with 0.3.0) and
-      a real update, 0.3.0 -> the next release. <=0.2.1 update by hand once
+      locally; keys made and committed. publish.yml ran for real with 0.3.0: site, signatures and a
+      full install from it checked. Still untested: a real update, 0.3.0 -> the next release.
+      <=0.2.1 update by hand once
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)
 
@@ -210,7 +213,7 @@ Housekeeping:
         `mount` a folder written with backslashes, so `"..\cloud_saves" -t overlay` failed.
         Saves made before this (up to 0.2.1) stay in the game folder: say so in the release notes
 - [x] "Quit Goggles" in the account menu (2026-12-29)
-- [ ] 0.3.0: PKGBUILD optdepends `jazz2-bin` (Jazz Jackrabbit 2), `soundfont-fluid` (DOS music)
+- [x] 0.3.0: PKGBUILD optdepends `jazz2-bin` (Jazz Jackrabbit 2), `soundfont-fluid` (DOS music)
 - [ ] `Execute` script actions (redistributables, `directplay.cmd` "as admin") are skipped
       on purpose; revisit only if a game needs one (e.g. DirectPlay for LAN multiplayer)
 - [x] Proton first-launch download shown in the details panel (umu log lines)
