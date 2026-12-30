@@ -18,7 +18,7 @@ use goggles_core::cloud::Side;
 use goggles_core::{
     Account, Capabilities, CloudEvent, CloudInfo, Events, ExtraProgress, ExtraState, GameDetails,
     GameView, Goggles, JobProgress, LibraryView, Paths, Phase, Runner, Settings, SettingsPatch,
-    auth, launch,
+    SetupStep, auth, launch,
 };
 
 use goggles_core::api::WorksOn;
@@ -47,7 +47,7 @@ enum Msg {
     Job(JobProgress),
     LibraryChanged,
     GameState(u64, bool),
-    GameSetup(u64, Option<String>),
+    GameSetup(u64, Option<SetupStep>),
     GameFailed(u64, String),
     Library(Result<LibraryView, String>),
     Session(Result<Option<Account>, String>),
@@ -106,7 +106,7 @@ impl Events for UiEvents {
     fn game_state(&self, id: u64, running: bool) {
         self.send(Msg::GameState(id, running));
     }
-    fn game_setup(&self, id: u64, note: Option<String>) {
+    fn game_setup(&self, id: u64, note: Option<SetupStep>) {
         self.send(Msg::GameSetup(id, note));
     }
     fn game_failed(&self, id: u64, reason: String) {
@@ -346,7 +346,7 @@ pub struct GogglesApp {
     installer_pick: HashMap<u64, String>,
     uninstall_armed: Option<(u64, Instant)>,
     /// What a starting game is waiting on (e.g. the first Proton download).
-    setup_notes: HashMap<u64, String>,
+    setup_notes: HashMap<u64, SetupStep>,
     /// Why a game closed right after starting, until the next launch.
     launch_failures: HashMap<u64, String>,
     /// Ways to start each installed Windows game, read on first view.
@@ -2736,18 +2736,24 @@ impl GogglesApp {
             if ui.add(accent_button(ic::STOP, "Stop", DANGER)).clicked() {
                 self.actions.push(Action::Stop(id));
             }
-            if let Some(note) = self.setup_notes.get(&id) {
+            if let Some(step) = self.setup_notes.get(&id) {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(14.0));
-                    ui.label(RichText::new("First Windows launch: setting up Proton").color(BUSY));
+                    let what = match step {
+                        SetupStep::CloudSaves => "Syncing cloud saves…",
+                        SetupStep::Proton(_) => "Setting up Proton",
+                    };
+                    ui.label(RichText::new(what).color(BUSY));
                 });
-                ui.label(
-                    RichText::new("This downloads about 1 GB once and can take a few minutes.\nLater launches start right away.")
-                        .color(TEXT_DIM)
-                        .size(12.0),
-                );
-                ui.label(RichText::new(note).color(TEXT_FAINT).size(11.0));
+                if let SetupStep::Proton(progress) = step {
+                    ui.label(
+                        RichText::new("Downloads up to 1 GB, the first time and when there's a new version.\nThis can take a few minutes; other launches start right away.")
+                            .color(TEXT_DIM)
+                            .size(12.0),
+                    );
+                    ui.label(RichText::new(progress).color(TEXT_FAINT).size(11.0));
+                }
             }
             return;
         }

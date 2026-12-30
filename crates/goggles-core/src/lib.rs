@@ -49,15 +49,24 @@ pub trait Events: Send + Sync + 'static {
     fn job(&self, progress: &JobProgress);
     fn library_changed(&self);
     fn game_state(&self, id: u64, running: bool);
-    /// While a game starts: what is being set up first (e.g. a Proton
-    /// download on the first Windows launch). `None` once the game runs.
-    fn game_setup(&self, _id: u64, _note: Option<String>) {}
+    /// While a game starts: what has to happen first. `None` once the game runs.
+    fn game_setup(&self, _id: u64, _step: Option<SetupStep>) {}
     /// The game closed right after starting; `reason` is a short sentence.
     fn game_failed(&self, _id: u64, _reason: String) {}
     /// Progress of an extra's download (see [`Goggles::download_extra`]).
     fn extra(&self, _progress: &ExtraProgress) {}
     /// A game's cloud saves are syncing, or have finished.
     fn cloud(&self, _id: u64, _event: &CloudEvent) {}
+}
+
+/// What a launch is waiting for before the game starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupStep {
+    /// Every launch of a game with cloud saves.
+    CloudSaves,
+    /// umu downloads or unpacks Proton: the first Windows launch, and when
+    /// there's a new version. Holds umu's own progress line.
+    Proton(String),
 }
 
 /// Where a cloud-save sync is at.
@@ -1730,13 +1739,12 @@ impl Goggles {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let launched = Instant::now();
-            let mut note: Option<String> = None;
+            let mut note: Option<SetupStep> = None;
             let mut ended = Ended::Killed;
             let mut started = None;
             let mut go = true;
             if this.cloud_wanted(id) {
-                this.events
-                    .game_setup(id, Some("Syncing cloud saves…".into()));
+                this.events.game_setup(id, Some(SetupStep::CloudSaves));
                 let synced = this.sync_inner(id, keep, Some(task)).await;
                 this.events.game_setup(id, None);
                 let stopped =
@@ -1864,7 +1872,7 @@ impl Goggles {
         log: &std::path::Path,
         watch_setup: bool,
         launched: Instant,
-        note: &mut Option<String>,
+        note: &mut Option<SetupStep>,
         started: &mut Option<Instant>,
     ) -> Ended {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -1878,7 +1886,7 @@ impl Goggles {
                 _ = tick.tick(), if watch_setup && started.is_none() && launched.elapsed() < SETUP_WATCH => {
                     let log = log.to_path_buf();
                     let next = match tokio::task::spawn_blocking(move || launch::umu_setup(&log)).await {
-                        Ok(launch::UmuSetup::Busy(msg)) => Some(msg),
+                        Ok(launch::UmuSetup::Busy(msg)) => Some(SetupStep::Proton(msg)),
                         Ok(launch::UmuSetup::Started) => {
                             *started = Some(Instant::now());
                             None

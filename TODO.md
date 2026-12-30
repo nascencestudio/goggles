@@ -215,6 +215,8 @@ Housekeeping:
         `mount` a folder written with backslashes, so `"..\cloud_saves" -t overlay` failed.
         Saves made before this (up to 0.2.1) stay in the game folder: say so in the release notes
 - [x] "Quit Goggles" in the account menu (2026-12-29)
+- [x] "First Windows launch: setting up Proton" showed on every launch of a game with cloud saves (user
+      report on DOOM + DOOM II, 2026-12-30): that heading covered the cloud sync too. Now `SetupStep`
 - [x] 0.3.0: PKGBUILD optdepends `jazz2-bin` (Jazz Jackrabbit 2), `soundfont-fluid` (DOS music)
 - [ ] `Execute` script actions (redistributables, `directplay.cmd` "as admin") are skipped
       on purpose; revisit only if a game needs one (e.g. DirectPlay for LAN multiplayer)

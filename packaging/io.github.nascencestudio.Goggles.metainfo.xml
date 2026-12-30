@@ -71,6 +71,15 @@
   </branding>
 
   <releases>
+    <release version="0.3.1" date="2026-12-30">
+      <description>
+        <p>Fixed:</p>
+        <ul>
+          <li>Every launch of a game with cloud saves said "First Windows launch: setting up Proton".
+            Goggles was only syncing the saves, and now says so</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-29">
       <description>
         <p>New:</p>
