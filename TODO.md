@@ -78,6 +78,8 @@ Other channels:
       locally; keys made and committed. publish.yml ran for real with 0.3.0: site, signatures and a
       full install from it checked. Still untested: a real update, 0.3.0 -> the next release.
       <=0.2.1 update by hand once
+- [x] Flatpak installed over <=0.2.1 kept `gpg-verify=false`, so signatures weren't checked (found
+      2026-12-30): `flatpak remote-modify --user --gpg-verify goggles-origin`, in the release notes
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,
       unmaintained only, ignored in deny.toml)
 

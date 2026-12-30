@@ -292,6 +292,11 @@ jobs:
               flatpak install --user Goggles-${VERSION}-x86_64.flatpak
               flatpak run ${APP_ID}
 
+          Installed over 0.2.1 or older? Then also run this once. Flatpak keeps the old
+          version's settings, and without it won't check the signature on updates:
+
+              flatpak remote-modify --user --gpg-verify goggles-origin
+
           **AppImage** (just Goggles; uses umu-launcher, innoextract, DOSBox Staging,
           DevilutionX and Jazz² Resurrection if they are installed on your system):
 

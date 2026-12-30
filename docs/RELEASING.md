@@ -46,4 +46,7 @@ If `publish.yml` failed: `gh workflow run publish.yml --ref vX.Y.Z`.
   Goggles. Flatpak insists on asking, so people have to use their software
   center or `flatpak update`. Goggles tells them so.
 - Copies from 0.2.1 and earlier don't know where updates come from; their
-  owners install a newer version by hand once.
+  owners install a newer version by hand once. On Flatpak that keeps the old
+  `gpg-verify=false`, so updates still come over HTTPS but their signature isn't
+  checked until they run the `flatpak remote-modify` line from the release notes
+  (or uninstall and install again; that keeps games and settings).
