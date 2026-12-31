@@ -207,7 +207,11 @@ Housekeeping:
   - [x] Jazz Jackrabbit Collection ran in GOG's DOSBox 0.74 (small, garbled window): its start.sh
         does `cd game` before `run_dosbox`. `dosbox.rs` now follows the script's `cd`s
   - [x] The user's Xbox One S pad (firmware 9.03, Bluetooth) sends KEY_BACK for View
-  - [ ] User to test: Jazz 1 / Descent / a game without its own layout, with real pads; PS4 pad
+  - [x] Real PS4 pad (054c:09cc, Bluetooth) works, in Descent too (user, 2026-12-30)
+  - [x] Buttons doubled or swapped in Descent, Descent 2 and Cannon Fodder (user report, 2026-12-30): GOG's
+        files set `buttonwrap=true`, so button 7 (R2) also counted as 3 (Square). Goggles now turns it
+        off when a pad presses keys. Test layouts with GOG's own .conf, not an empty one
+  - [ ] User to test: a game without its own layout, with a real pad
 - [x] Own title bar with version number and Update button (2026-12-29, `titlebar.rs`)
 - [x] DOS games in DOSBox Staging (user report on Tyrian 2000, 2026-12-29), all in `dosbox.rs`:
   - [x] No music: the game plays it over MIDI, and nothing on Linux turns that into sound. Now

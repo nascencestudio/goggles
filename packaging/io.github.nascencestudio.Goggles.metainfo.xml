@@ -71,6 +71,15 @@
   </branding>
 
   <releases>
+    <release version="0.3.2" date="2026-12-31">
+      <description>
+        <p>Fixed:</p>
+        <ul>
+          <li>Controllers in Descent and Descent 2: some buttons also did what another one does, such
+            as R2 (RT) firing like Square (X), and others did the wrong thing</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-30">
       <description>
         <p>Fixed:</p>

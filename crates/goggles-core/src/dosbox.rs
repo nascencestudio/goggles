@@ -446,7 +446,7 @@ pub fn settings(
     }
     if let Some(m) = mapper {
         out.push_str(&format!(
-            "[sdl]\nmapperfile = {}\n[joystick]\njoysticktype = hidden\n",
+            "[sdl]\nmapperfile = {}\n[joystick]\njoysticktype = hidden\nbuttonwrap = false\n",
             m.display()
         ));
     } else if controller == Controller::Joystick {
@@ -502,6 +502,8 @@ mod tests {
         let map = Path::new("/d/5.map");
         let s = get(Controller::Automatic, Some(map));
         assert!(s.contains("mapperfile = /d/5.map\n") && s.contains("joysticktype = hidden\n"));
+        // GOG's files for Descent turn it on: R2 would press what X presses.
+        assert!(s.contains("buttonwrap = false\n"));
         assert!(get(Controller::Joystick, None).contains("joysticktype = auto\n"));
         assert!(!get(Controller::Automatic, None).contains("joystick"));
     }
