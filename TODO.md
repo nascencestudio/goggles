@@ -73,6 +73,7 @@ Other channels:
 - [x] v0.3.0 released 2026-12-29 (files, SHA256SUMS and provenance checked); packaging/aur/ bumped
       (test-built with makepkg)
 - [x] v0.3.1 released 2026-12-30 (same checks); packaging/aur/ bumped
+- [x] v0.3.2 released 2026-12-30 (same checks); packaging/aur/ bumped
 - [ ] Upload packaging/aur/ to the AUR (user needs an AUR account + SSH key)
 - [x] **Self-update** (2026-12-29, for 0.3.0; docs/RELEASING.md): Update button, notes, Flatpak via its
       portal from GitHub Pages (GPG), AppImage via a signed manifest (Ed25519). Built and tested
@@ -210,7 +211,8 @@ Housekeeping:
   - [x] Real PS4 pad (054c:09cc, Bluetooth) works, in Descent too (user, 2026-12-30)
   - [x] Buttons doubled or swapped in Descent, Descent 2 and Cannon Fodder (user report, 2026-12-30): GOG's
         files set `buttonwrap=true`, so button 7 (R2) also counted as 3 (Square). Goggles now turns it
-        off when a pad presses keys. Test layouts with GOG's own .conf, not an empty one
+        off when a pad presses keys. Test layouts with GOG's own .conf, not an empty one.
+        Works in 0.3.2 with the PS4 pad (user)
   - [ ] User to test: a game without its own layout, with a real pad
 - [x] Own title bar with version number and Update button (2026-12-29, `titlebar.rs`)
 - [x] DOS games in DOSBox Staging (user report on Tyrian 2000, 2026-12-29), all in `dosbox.rs`:
