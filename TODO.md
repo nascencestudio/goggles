@@ -72,12 +72,14 @@ Other channels:
 - [x] v0.2.1 released 2026-12-29 (files, SHA256SUMS and provenance checked); packaging/aur/ bumped
 - [x] v0.3.0 released 2026-12-29 (files, SHA256SUMS and provenance checked); packaging/aur/ bumped
       (test-built with makepkg)
+- [x] v0.3.1 released 2026-12-30 (same checks); packaging/aur/ bumped
 - [ ] Upload packaging/aur/ to the AUR (user needs an AUR account + SSH key)
-- [ ] **Self-update** (2026-12-29, for 0.3.0; docs/RELEASING.md): Update button, notes, Flatpak via its
+- [x] **Self-update** (2026-12-29, for 0.3.0; docs/RELEASING.md): Update button, notes, Flatpak via its
       portal from GitHub Pages (GPG), AppImage via a signed manifest (Ed25519). Built and tested
       locally; keys made and committed. publish.yml ran for real with 0.3.0: site, signatures and a
-      full install from it checked. Still untested: a real update, 0.3.0 -> the next release.
-      <=0.2.1 update by hand once
+      full install from it checked. 0.3.0 -> 0.3.1 with the Update button works (user, Flatpak,
+      2026-12-30). <=0.2.1 update by hand once
+  - [ ] Still untested: a real AppImage updating itself
 - [x] Flatpak installed over <=0.2.1 kept `gpg-verify=false`, so signatures weren't checked (found
       2026-12-30): `flatpak remote-modify --user --gpg-verify goggles-origin`, in the release notes
 - [ ] Revisit zbus 5 -> 6 when zbus-secret-service-keyring-store moves (RUSTSEC-2026-0370/71/72,

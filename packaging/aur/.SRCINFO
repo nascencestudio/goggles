@@ -1,6 +1,6 @@
 pkgbase = goggles
 	pkgdesc = A fast, security-first, unofficial client for GOG
-	pkgver = 0.3.0
+	pkgver = 0.3.1
 	pkgrel = 1
 	url = https://github.com/nascencestudio/goggles
 	arch = x86_64
@@ -22,7 +22,7 @@ pkgbase = goggles
 	optdepends = jazz2-bin: play Jazz Jackrabbit 2 natively (AUR)
 	optdepends = soundfont-fluid: music in DOS games that use MIDI
 	options = !lto
-	source = goggles-0.3.0.tar.gz::https://github.com/nascencestudio/goggles/archive/refs/tags/v0.3.0.tar.gz
-	sha256sums = 9d25444723b989951ab8092ab77d8cb966335a032e59b7f0f63a82609f8200f4
+	source = goggles-0.3.1.tar.gz::https://github.com/nascencestudio/goggles/archive/refs/tags/v0.3.1.tar.gz
+	sha256sums = ae256a44698cbec117aa57225311b55878857b8bc2fd186fce84771f0326d898
 
 pkgname = goggles
